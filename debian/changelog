@@ -1,3 +1,18 @@
+oss4 (4.2-build2020-12) unstable; urgency=medium
+
+  * osscore: build on aarch64 (64-bit division helpers x86-only, port
+    I/O via kernel inb()/outb() wrappers on non-x86).
+  * oss_usb: bounce USB control transfers through a DMA-able buffer
+    (on-stack buffers were rejected by the HCD with VMAP_STACK, which
+    broke mixer reads).
+  * oss_usb: don't fail open when the endpoint has no sampling rate
+    control (TI PCM2901/PCM2902, e.g. ICOM IC-7100). Tested on a
+    Raspberry Pi 4.
+  * oss_hdaudio: find i915_component.h on kernels before 6.11, so the
+    DKMS build (and oss4-dkms configuration) works on older kernels.
+
+ -- Rafael Diniz <rafael@riseup.net>  Tue, 08 Dec 2026 15:12:54 +0000
+
 oss4 (4.2-build2020-11) unstable; urgency=medium
 
   * Legacy OSS 3.6 mixer compat, oss_strncmp/DMA-locking/IRQ-cleanup
