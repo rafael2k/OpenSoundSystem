@@ -23,7 +23,12 @@
  */
 #include <linux/component.h>
 #include <linux/device.h>
+/* Moved from include/drm/ to include/drm/intel/ in Linux 6.11 */
+#if __has_include(<drm/intel/i915_component.h>)
 #include <drm/intel/i915_component.h>
+#else
+#include <drm/i915_component.h>
+#endif
 #endif
 
 #include "oss_hdaudio_cfg.h"
