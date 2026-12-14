@@ -877,7 +877,20 @@ rec_callback (udi_usb_request_t * request, void *arg)
   len = udi_usb_request_actlen (request);
 
   if (len == 0)
-    return;			/* No data so it looks like we are closing down */
+    {
+      /*
+       * The first isochronous transfer after the stream starts often comes
+       * back empty because the device hasn't begun sending yet. Dropping it
+       * stopped the transfer chain for good: select()/poll() never woke up
+       * (PulseAudio's module-oss got no audio). Keep going unless we are
+       * stopping; close sets portc->stopping before it cancels the request.
+       */
+#ifdef linux
+      if (!portc->devc->disabled)
+	start_input (portc->audio_dev, portc->devc, portc);
+#endif
+      return;
+    }
 
   if ((len =
        copy_input (portc, dmap, udi_usb_request_actdata (request), len)) < 1)
