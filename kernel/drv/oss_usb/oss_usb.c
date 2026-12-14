@@ -455,23 +455,12 @@ write_current_value (ossusb_devc * devc, usb_control_t * c, int value)
   return value;
 }
 
-static int
-new_ctl (ossusb_devc * devc, usb_audio_unit_t * un, int index, int exttype,
-	 int chmask)
+static void
+init_ctl (ossusb_devc * devc, usb_control_t * c, usb_audio_unit_t * un,
+	  int index, int exttype, int chmask)
 {
-  int n, min, max;
-  usb_control_t *c;
+  int min, max;
   int i, min_ch = 0, max_ch = 0;
-
-  if (devc->ncontrols >= MAX_CONTROLS)
-    {
-      cmn_err (CE_CONT, "Too many mixer features.\n");
-      return OSS_EIO;
-    }
-
-  n = devc->ncontrols++;
-
-  c = &devc->controls[n];
 
   if (chmask)
     {
@@ -535,6 +524,26 @@ new_ctl (ossusb_devc * devc, usb_audio_unit_t * un, int index, int exttype,
 
 
   read_current_value (devc, c);
+}
+
+static int
+new_ctl (ossusb_devc * devc, usb_audio_unit_t * un, int index, int exttype,
+	 int chmask)
+{
+  int n;
+  usb_control_t *c;
+
+  if (devc->ncontrols >= MAX_CONTROLS)
+    {
+      cmn_err (CE_CONT, "Too many mixer features.\n");
+      return OSS_EIO;
+    }
+
+  n = devc->ncontrols++;
+
+  c = &devc->controls[n];
+
+  init_ctl (devc, c, un, index, exttype, chmask);
 
   if (usb_trace)
     {
@@ -1340,11 +1349,93 @@ check_feature (usb_audio_unit_t * un, unsigned char *mask, int n)
   return NULL;
 }
 
+/*
+ * Legacy OSS 3.6 mixer levels (SOUND_MIXER_READ/WRITE_<channel>).
+ *
+ * Each channel in devc->devmask is a feature unit volume control (see
+ * setup_legacy_volumes()). Levels are 0-100 per channel (left | right << 8)
+ * and go through the same USB requests as the mixer_ext sliders.
+ */
+static int
+legacy_to_ctl (usb_control_t * c, int level)
+{
+  if (level > 100)
+    level = 100;
+  return (level * c->scale + 50) / 100;
+}
+
+static int
+ctl_to_legacy (usb_control_t * c, int value)
+{
+  return (value * 100 + c->scale / 2) / c->scale;
+}
+
+static int
+legacy_is_mono (usb_control_t * c)
+{
+  return c->global || c->min_ch == c->max_ch;
+}
+
+static int
+legacy_read (ossusb_devc * devc, int ch, int *arg)
+{
+  usb_control_t *c = &devc->legacy_ctl[ch];
+  int value, left, right, last = devc->legacy_level[ch];
+
+  if (!read_unit (devc, c, GET_CUR, &value))
+    return OSS_EIO;
+
+  left = value & 0xff;
+  right = legacy_is_mono (c) ? left : (value >> 8) & 0xff;
+
+  /*
+   * While the device still holds the last level written, return that level
+   * as it was given. Converting back from the device's coarser steps would
+   * make the volume creep with each read-modify-write by an application.
+   */
+  if (last >= 0 && legacy_to_ctl (c, last & 0xff) == left &&
+      legacy_to_ctl (c, (last >> 8) & 0xff) == right)
+    return *arg = last;
+
+  return *arg = ctl_to_legacy (c, left) | (ctl_to_legacy (c, right) << 8);
+}
+
+static int
+legacy_write (ossusb_devc * devc, int ch, int *arg)
+{
+  usb_control_t *c = &devc->legacy_ctl[ch];
+  int i, err, left, right;
+
+  left = *arg & 0xff;
+  right = (*arg >> 8) & 0xff;
+  if (left > 100)
+    left = 100;
+  if (right > 100)
+    right = 100;
+  if (legacy_is_mono (c))
+    right = left;
+
+  if ((err = write_feature_value (devc, c, legacy_to_ctl (c, left) |
+				  (legacy_to_ctl (c, right) << 8))) < 0)
+    return err;
+
+  devc->legacy_level[ch] = left | (right << 8);
+
+  /* Keep the mixer_ext sliders of the same control in step */
+  for (i = 0; i < devc->ncontrols; i++)
+    if (devc->controls[i].unit == c->unit &&
+	devc->controls[i].index == c->index)
+      read_current_value (devc, &devc->controls[i]);
+
+  return *arg = devc->legacy_level[ch];
+}
+
 /*ARGSUSED*/
 static int
 usb_mixer_ioctl (int dev, int audiodev, unsigned int cmd, ioctl_arg arg)
 {
   ossusb_devc *devc = mixer_devs[dev]->hw_devc;
+  int ch;
 
   if (devc->disabled)
     return OSS_EPIPE;
@@ -1359,6 +1450,15 @@ usb_mixer_ioctl (int dev, int audiodev, unsigned int cmd, ioctl_arg arg)
       return *arg = devc->recsrc;
     case SOUND_MIXER_READ_STEREODEVS:
       return *arg = devc->stereodevs;
+    }
+
+  ch = cmd & 0xff;
+  if (ch < SOUND_MIXER_NRDEVICES && (devc->devmask & (1 << ch)))
+    {
+      if (cmd == MIXER_READ (ch))
+	return legacy_read (devc, ch, arg);
+      if (cmd == MIXER_WRITE (ch))
+	return legacy_write (devc, ch, arg);
     }
 
   return *arg = 0;
@@ -1551,6 +1651,78 @@ get_terminal_id (int type, char *def, int typ, int *mn)
   return def;
 }
 
+/*
+ * Map feature unit volume controls to legacy OSS 3.6 mixer channels
+ * (SOUND_MIXER_VOLUME, _PCM, _MIC, ...), naming each one after the
+ * terminal it leads to or comes from. The first unit found for a channel
+ * wins. With reserve set (usb_mixerstyle=0) the volume is taken away from
+ * the mixer_ext sliders, so it is only available through the legacy API.
+ */
+static void
+setup_legacy_volumes (ossusb_devc * devc, int reserve)
+{
+  int x;
+
+  devc->devmask = devc->stereodevs = 0;
+
+  for (x = 1; x < devc->nunits; x++)
+    {
+      usb_audio_unit_t *un = &devc->units[x];
+      unsigned char *d = un->desc;
+      int mixnum, t, n, c, chmask = 0;
+
+      if (un->typ != TY_FEAT || !(un->ctl_avail & 0x02))
+	continue;
+
+      /* The USB 2.0 feature unit descriptor and requests differ */
+      if (devc->usb_version > 1 || un->channels > 2)
+	continue;
+
+      n = d[5];			/* bControlSize */
+      if (n < 1)
+	continue;
+
+      if (!(d[6] & 0x02))	/* No master volume, use the channel ones */
+	{
+	  for (c = 1; c <= un->channels; c++)
+	    if (d[6 + c * n] & 0x02)
+	      chmask |= 1 << (c - 1);
+	  if (chmask == 0)
+	    continue;
+	}
+
+      mixnum = un->mixnum;
+
+      if (mixnum == -1)
+	{
+	  t = follow_target_links (devc, un);
+	  if (t && devc->units[t].mixnum != -1)
+	    mixnum = devc->units[t].mixnum;
+	  else
+	    {
+	      t = follow_source_links (devc, un);
+	      if (t && devc->units[t].mixnum != -1)
+		mixnum = devc->units[t].mixnum;
+	    }
+	}
+
+      if (mixnum < 0 || mixnum >= SOUND_MIXER_NRDEVICES ||
+	  (devc->devmask & (1 << mixnum)))
+	continue;
+      UDB (cmn_err (CE_CONT, "Unit %d is volume %d\n", x, mixnum));
+
+      init_ctl (devc, &devc->legacy_ctl[mixnum], un, 1, MIXT_SLIDER, chmask);
+      devc->legacy_level[mixnum] = -1;
+
+      if (reserve)
+	un->ctl_avail &= ~0x02;	// Reserve the volume slider
+
+      devc->devmask |= (1 << mixnum);
+      if (chmask == 0x3)
+	devc->stereodevs |= (1 << mixnum);
+    }
+}
+
 static void
 setup_legacy_mixer (ossusb_devc * devc)
 {
@@ -1603,46 +1775,7 @@ setup_legacy_mixer (ossusb_devc * devc)
 
 // Set up the legacy mixer controls
 
-  for (x = 1; x < devc->nunits; x++)
-    {
-      usb_audio_unit_t *un = &devc->units[x];
-      int mixnum;
-      unsigned char *d = un->desc;
-
-      if (!(un->ctl_avail & 0x02))
-	continue;
-
-      if (un->typ == TY_FEAT && d[6] & 0x02)	// Volume control
-	{
-	  int t;
-	  mixnum = un->mixnum;
-
-	  if (mixnum == -1)
-	    {
-	      t = follow_target_links (devc, un);
-	      if (t && devc->units[t].mixnum != -1)
-		mixnum = devc->units[t].mixnum;
-	      else
-		{
-		  t = follow_source_links (devc, un);
-		  if (t && devc->units[t].mixnum != -1)
-		    mixnum = devc->units[t].mixnum;
-		}
-	    }
-
-	  if (mixnum == -1 || un->channels > 2)
-	    continue;
-	  UDB (cmn_err (CE_CONT, "Unit %d is volume %d\n", x, mixnum));
-	  un->ctl_avail &= ~0x02;	// Reserve the volume slider
-
-	  devc->devmask |= (1 << mixnum);
-	  if (un->channels == 2)
-	    devc->stereodevs |= (1 << mixnum);
-
-	  continue;
-	}
-    }
-
+  setup_legacy_volumes (devc, 1);
 }
 
 static char *
@@ -2274,6 +2407,15 @@ ossusb_init_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 
   if (usb_mixerstyle == 0)
     setup_legacy_mixer (devc);
+  else if (devc->mixer_dev >= 0)
+    {
+      setup_legacy_volumes (devc, 0);
+      /*
+       * The mixer_ext sliders already show these controls. Don't let
+       * touch_mixer() add a second slider for each legacy channel.
+       */
+      mixer_devs[devc->mixer_dev]->ignore_mask |= devc->devmask;
+    }
   touch_mixer (devc->mixer_dev);
 
   if (usb_trace)
