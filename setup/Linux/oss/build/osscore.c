@@ -1841,36 +1841,61 @@ typedef struct
 {
   struct module *module;
   int active;
+  unsigned int gen;		/* Value of oss_module_gen at registration */
 } oss_module_t;
 
 #define OSS_MAX_MODULES 50
 
 static oss_module_t oss_modules[OSS_MAX_MODULES];
 static int num_oss_modules = 0;
+static unsigned int oss_module_gen = 0;
 
-void
-oss_inc_refcounts (void)
+/* Was the module registered when generation gen was current? */
+static int
+oss_module_in_gen (oss_module_t * m, unsigned int gen)
+{
+  return m->active && (int) (m->gen - gen) <= 0;
+}
+
+/*
+ * Each open OSS device holds a reference to every OSS module, so that none
+ * of them can be unloaded while a device is in use. A module that registers
+ * after the open (e.g. oss_usb loading while a mixer is open) was not taken
+ * by it, so the matching oss_dec_refcounts() must not put it either: the
+ * caller keeps the generation returned in *gen and passes it back.
+ * Putting such a module anyway made its reference count drop below zero.
+ */
+int
+oss_inc_refcounts (unsigned int *gen)
 {
   int i;
-  refcount++;
+  unsigned int g = READ_ONCE (oss_module_gen);
+
+  smp_rmb ();
   for (i = 0; i < num_oss_modules; i++)
-    if (oss_modules[i].active)
+    if (oss_module_in_gen (&oss_modules[i], g) &&
+	!try_module_get (oss_modules[i].module))
       {
-	if (!try_module_get (oss_modules[i].module))
-	  oss_cmn_err (CE_WARN, "try_module_get() failed\n");
+	/* The module is being unloaded */
+	while (--i >= 0)
+	  if (oss_module_in_gen (&oss_modules[i], g))
+	    module_put (oss_modules[i].module);
+	return -EBUSY;
       }
+
+  refcount++;
+  *gen = g;
+  return 0;
 }
 
 void
-oss_dec_refcounts (void)
+oss_dec_refcounts (unsigned int gen)
 {
   int i;
   refcount--;
   for (i = 0; i < num_oss_modules; i++)
-    if (oss_modules[i].active)
-      {
-	module_put (oss_modules[i].module);
-      }
+    if (oss_module_in_gen (&oss_modules[i], gen))
+      module_put (oss_modules[i].module);
 }
 
 void
@@ -1897,7 +1922,11 @@ oss_register_module (struct module *mod)
     }
 
   oss_modules[n].module = mod;
+  oss_modules[n].gen = oss_module_gen + 1;
+  smp_wmb ();
   oss_modules[n].active = 1;
+  smp_wmb ();
+  WRITE_ONCE (oss_module_gen, oss_modules[n].gen);
 }
 
 void

@@ -168,8 +168,8 @@ extern int oss_file_get_flags (oss_file_handle_t * file);
 extern void *oss_file_get_private (oss_file_handle_t * file);
 extern void oss_file_set_private (oss_file_handle_t * file, void *v);
 
-extern void oss_inc_refcounts (void);
-extern void oss_dec_refcounts (void);
+extern int oss_inc_refcounts (unsigned int *gen);
+extern void oss_dec_refcounts (unsigned int gen);
 
 /*
  * Redefinitions of some routines defined in oss_config.h

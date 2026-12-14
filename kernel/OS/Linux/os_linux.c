@@ -687,18 +687,33 @@ cpy_file (oss_file_handle_t * f, struct fileinfo *fi)
   return fi->mode;
 }
 
+/* Per-open state of an OSS device file */
+typedef struct
+{
+  int dev;
+  unsigned int modgen;		/* From oss_inc_refcounts() */
+} oss_cdev_file_t;
+
+static int
+oss_cdev_file_dev (oss_file_handle_t * file)
+{
+  oss_cdev_file_t *f = oss_file_get_private (file);
+
+  return (f == NULL) ? -1 : f->dev;
+}
+
 static int
 oss_cdev_open (oss_inode_handle_t * inode, oss_file_handle_t * file)
 {
   int dev = oss_inode_get_minor (inode);
-  oss_native_word d;
+  oss_cdev_file_t *f;
   int tmpdev, dev_class, retval;
   struct fileinfo fi;
   oss_cdev_t *cdev;
 
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
   if (oss_cdevs == NULL)
      return OSS_ENXIO;
@@ -716,14 +731,23 @@ oss_cdev_open (oss_inode_handle_t * inode, oss_file_handle_t * file)
 
   dev_class = cdev->dev_class;
 
+  if ((f = KERNEL_MALLOC (sizeof (*f))) == NULL)
+    return OSS_ENOMEM;
+
+  if ((retval = oss_inc_refcounts (&f->modgen)) < 0)
+    {
+      KERNEL_FREE (f);
+      return retval;
+    }
+
   tmpdev = -1;
-  oss_inc_refcounts ();
   retval =
     cdev->d->open (cdev->instance, cdev->dev_class, &fi, 0, 0, &tmpdev);
 
   if (retval < 0)
     {
-      oss_dec_refcounts ();
+      oss_dec_refcounts (f->modgen);
+      KERNEL_FREE (f);
       return retval;
     }
 
@@ -733,8 +757,8 @@ oss_cdev_open (oss_inode_handle_t * inode, oss_file_handle_t * file)
   //open_devices++;
   //open_count[dev]++;
 
-  d = dev;
-  oss_file_set_private (file, (void *) d);
+  f->dev = dev;
+  oss_file_set_private (file, f);
 
   return 0;
 }
@@ -742,22 +766,24 @@ oss_cdev_open (oss_inode_handle_t * inode, oss_file_handle_t * file)
 static int
 oss_cdev_release (oss_inode_handle_t * inode, oss_file_handle_t * file)
 {
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  oss_cdev_file_t *f = oss_file_get_private (file);
+  int dev;
   struct fileinfo fi;
   oss_cdev_t *cdev;
 
+  if (f == NULL)
+    return 0;
+  dev = f->dev;
+
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
-    return 0;
-  if ((cdev = oss_cdevs[dev]) == NULL || cdev->d->close == NULL)
-    {
-      return 0;
-    }
+  if (dev >= 0 && dev <= oss_num_cdevs &&
+      (cdev = oss_cdevs[dev]) != NULL && cdev->d->close != NULL)
+    cdev->d->close (cdev->instance, &fi);
 
-  cdev->d->close (cdev->instance, &fi);
-  oss_dec_refcounts ();
+  oss_dec_refcounts (f->modgen);
+  oss_file_set_private (file, NULL);
+  KERNEL_FREE (f);
 
   return 0;
 }
@@ -766,8 +792,7 @@ static ssize_t
 oss_cdev_read (oss_file_handle_t * file, char *buf, size_t count,
 	       loff_t * offs)
 {
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  int dev = oss_cdev_file_dev (file);
   oss_cdev_t *cdev;
   int err;
   uio_t uio;
@@ -775,7 +800,7 @@ oss_cdev_read (oss_file_handle_t * file, char *buf, size_t count,
   struct fileinfo fi;
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
   if ((cdev = oss_cdevs[dev]) == NULL || cdev->d->read == NULL)
     {
@@ -796,8 +821,7 @@ static ssize_t
 oss_cdev_write (oss_file_handle_t * file, char *buf, size_t count,
 		loff_t * offs)
 {
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  int dev = oss_cdev_file_dev (file);
   oss_cdev_t *cdev;
   int err;
   uio_t uio;
@@ -805,7 +829,7 @@ oss_cdev_write (oss_file_handle_t * file, char *buf, size_t count,
   struct fileinfo fi;
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
   if ((cdev = oss_cdevs[dev]) == NULL || cdev->d->write == NULL)
     {
@@ -826,8 +850,7 @@ static int
 oss_cdev_ioctl (oss_inode_handle_t * inode, oss_file_handle_t * file,
 		unsigned int cmd, unsigned long arg)
 {
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  int dev = oss_cdev_file_dev (file);
   oss_cdev_t *cdev;
   int err;
   /* Remove localbuf (workaround for CONFIG_HARDENED_USERCOPY from kernel 4.8) */
@@ -840,7 +863,7 @@ oss_cdev_ioctl (oss_inode_handle_t * inode, oss_file_handle_t * file,
   struct fileinfo fi;
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
 
   if ((cdev = oss_cdevs[dev]) == NULL || cdev->d->ioctl == NULL)
@@ -932,15 +955,14 @@ static unsigned int
 oss_cdev_poll (oss_file_handle_t * file, oss_poll_table_handle_t * wait)
 {
   oss_poll_event_t ev;
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  int dev = oss_cdev_file_dev (file);
   oss_cdev_t *cdev;
   int err;
 
   struct fileinfo fi;
   cpy_file (file, &fi);
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
   if ((cdev = oss_cdevs[dev]) == NULL || cdev->d->chpoll == NULL)
     {
@@ -963,13 +985,12 @@ oss_cdev_poll (oss_file_handle_t * file, oss_poll_table_handle_t * wait)
 static int
 oss_cdev_mmap (oss_file_handle_t * file, oss_vm_area_handle_t * vma)
 {
-  oss_native_word d = (oss_native_word) oss_file_get_private (file);
-  int dev = d;
+  int dev = oss_cdev_file_dev (file);
   oss_cdev_t *cdev;
   dmap_p dmap = NULL;
   int err;
 
-  if (dev > oss_num_cdevs)
+  if (dev < 0 || dev > oss_num_cdevs)
     return OSS_ENXIO;
 
   if ((cdev = oss_cdevs[dev]) == NULL)
