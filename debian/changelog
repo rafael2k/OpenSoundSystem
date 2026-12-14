@@ -1,3 +1,23 @@
+oss4 (4.2-build2020-13) unstable; urgency=medium
+
+  * oss_usb: keep recording after an empty isochronous transfer (capture
+    stalled for good about one start in three, and select()/poll() never
+    woke up, so PulseAudio's module-oss recorded nothing).
+  * oss_usb: parse feature units by the audio class version (bcdADC), not
+    bcdUSB. USB Audio 1.0 devices that are USB 2.0 devices got bogus
+    mixer controls.
+  * oss_usb: mono feature controls read back as 65535 after a write.
+  * oss_usb: implement the legacy OSS 3.6 mixer API (SOUND_MIXER_PCM,
+    _RECLEV, ...) so xmms, aumix and friends can set USB volumes.
+  * audio_core: keep GETOSPACE/GETISPACE/GETOPTR/GETIPTR exact when the
+    sample rate is converted (they lost up to 1 KiB to rounding).
+  * osscore: don't drop module references an open never took. A driver
+    loading while a device was open (e.g. oss_usb at hotplug) ended up
+    with a negative reference count, after which it couldn't be
+    unloaded and its devices couldn't be opened.
+
+ -- Rafael Diniz <rafael@riseup.net>  Mon, 14 Dec 2026 23:03:54 +0000
+
 oss4 (4.2-build2020-12) unstable; urgency=medium
 
   * osscore: build on aarch64 (64-bit division helpers x86-only, port
