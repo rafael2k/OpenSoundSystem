@@ -288,7 +288,7 @@ write_feature_value (ossusb_devc * devc, usb_control_t * c, int value)
 				     OSS_HZ * 2);
     }
   else
-    right = left;
+    return left;		/* Mono control: a single 0-255 value */
 
   value = left | (right << 8);
   return value;
