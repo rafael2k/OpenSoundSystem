@@ -202,6 +202,10 @@ struct ossusb_devc
 
   int *levels;
 
+  /* Legacy (OSS 3.6) volume channels, see setup_legacy_volumes() */
+  usb_control_t legacy_ctl[SOUND_MIXER_NRDEVICES];
+  int legacy_level[SOUND_MIXER_NRDEVICES];	/* Last write (0-100), or -1 */
+
   usb_control_t controls[MAX_CONTROLS];
   int ncontrols;
 
