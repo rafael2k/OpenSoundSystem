@@ -2166,12 +2166,14 @@ get_optr (adev_p adev, dmap_p dmap, ioctl_arg arg)
   bytes += info->ptr;
   if (bytes < dmap->byte_counter)
     bytes += dmap->bytes_in_use;
-  info->bytes = (unsigned int) bytes;
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
-  /* Adjust for format conversions */
+  /*
+   * Adjust for format conversions. Multiply before dividing, in 64 bits:
+   * dividing first made the count advance in UNIT_EXPAND sized steps.
+   */
   info->ptr = (info->ptr * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (info->bytes / dmap->expand_factor) * UNIT_EXPAND;
+  info->bytes = (unsigned int) ((bytes * UNIT_EXPAND) / dmap->expand_factor);
   info->bytes &= 0x3fffffff;
 
 #ifdef DO_TIMINGS
@@ -2201,12 +2203,14 @@ get_iptr (adev_p adev, dmap_p dmap, ioctl_arg arg)
   bytes += info->ptr;
   if (bytes < dmap->byte_counter)
     bytes += dmap->bytes_in_use;
-  info->bytes = (unsigned int) bytes;
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
-  /* Adjust for format conversions */
+  /*
+   * Adjust for format conversions. Multiply before dividing, in 64 bits:
+   * dividing first made the count advance in UNIT_EXPAND sized steps.
+   */
   info->ptr = (info->ptr * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (info->bytes / dmap->expand_factor) * UNIT_EXPAND;
+  info->bytes = (unsigned int) ((bytes * UNIT_EXPAND) / dmap->expand_factor);
   info->bytes &= 0x3fffffff;
 
 #ifdef DO_TIMINGS
@@ -2275,10 +2279,10 @@ get_long_iptr (adev_p adev, dmap_p dmap, ioctl_arg arg)
   pos = get_input_pointer (adev, dmap, 1);
   bytes = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
   bytes += pos;
-  ptr->samples = (unsigned int) (bytes / dmap->frame_size);
-
-  /* Adjust for format conversions */
-  ptr->samples = (ptr->samples / dmap->expand_factor) * UNIT_EXPAND;
+  /* Adjust for format conversions (multiply first, see get_optr()) */
+  ptr->samples =
+    (unsigned int) (((bytes / dmap->frame_size) * UNIT_EXPAND) /
+		    dmap->expand_factor);
 
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
@@ -2340,10 +2344,15 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 
   info->fragsize = (dmap->fragment_size * UNIT_EXPAND) / dmap->expand_factor;
 
-  /* Make sure we report full samples */
+  /*
+   * Make sure we report full samples. Round down: rounding up made
+   * fragsize * fragstotal larger than the buffer, so an empty buffer looked
+   * partly used to applications that compute "used = total - bytes".
+   */
   info->fragsize =
-    ((info->fragsize + dmap->user_frame_size -
-      1) / dmap->user_frame_size) * dmap->user_frame_size;
+    (info->fragsize / dmap->user_frame_size) * dmap->user_frame_size;
+  if (info->fragsize < dmap->user_frame_size)
+    info->fragsize = dmap->user_frame_size;
 
   if (!(adev->open_mode & OPEN_WRITE))
     {
@@ -2388,7 +2397,7 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 	oss_timing_printf ("raw bytes=%d", bytes);
       }
 #endif
-      bytes = (bytes / dmap->expand_factor) * UNIT_EXPAND;	/* Round downwards */
+      bytes = (int) (((long long) bytes * UNIT_EXPAND) / dmap->expand_factor);	/* Round downwards */
       bytes = (bytes / dmap->user_frame_size) * dmap->user_frame_size;	/* Truncate to frame size */
       info->bytes = bytes;
       info->fragments = info->fragstotal = dmap->nfrags;
@@ -2444,6 +2453,8 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 
   if (info->bytes > info->fragsize * info->fragstotal)
     info->bytes = info->fragsize * info->fragstotal;
+  if (info->fragments > info->fragstotal)
+    info->fragments = info->fragstotal;
 
   return 0;
 }
@@ -2462,10 +2473,14 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
   info->fragstotal = dmap->nfrags;
   info->fragsize = (dmap->fragment_size * UNIT_EXPAND) / dmap->expand_factor;
 
-  /* Make sure we report full samples */
+  /*
+   * Make sure we report full samples. Round down: rounding up made
+   * fragsize * fragstotal larger than the buffer (see get_ospace()).
+   */
   info->fragsize =
-    ((info->fragsize + dmap->user_frame_size -
-      1) / dmap->user_frame_size) * dmap->user_frame_size;
+    (info->fragsize / dmap->user_frame_size) * dmap->user_frame_size;
+  if (info->fragsize < dmap->user_frame_size)
+    info->fragsize = dmap->user_frame_size;
 
   if (!(adev->open_mode & OPEN_READ))
     {
@@ -2554,6 +2569,8 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 
   if (info->bytes > info->fragsize * info->fragstotal)
     info->bytes = info->fragsize * info->fragstotal;
+  if (info->fragments > info->fragstotal)
+    info->fragments = info->fragstotal;
 
 #ifdef DO_TIMINGS
     oss_timing_printf ("GETISPACE(%d,%d,%d,%d)", info->bytes, info->fragments,
