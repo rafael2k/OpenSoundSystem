@@ -211,6 +211,7 @@ struct ossusb_devc
 
 /* Audio stuff */
   int num_audio_engines, num_inputs, num_outputs;
+  int nstreams;			/* Number of streaming interfaces (UAC1) */
   ossusb_portc portc[MAX_PORTC];
 
 /* MIDI stuff */

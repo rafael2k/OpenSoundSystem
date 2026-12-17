@@ -1979,6 +1979,8 @@ ossusb_init_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 	     * feature units with the Audio 2.0 layout gives bogus controls.
 	     */
 	    devc->usb_version = (ossusb_get_int (&d[3], 2) >= 0x0200) ? 2 : 1;
+	    if (devc->usb_version == 1)	/* Audio 1.0 header has bInCollection */
+	      devc->nstreams = d[7];
 	    if (usb_trace)
 	      {
 		cmn_err (CE_CONT, "	Audio control interface header\n");

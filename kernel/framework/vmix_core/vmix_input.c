@@ -197,7 +197,6 @@ static void
 vmix_record_callback (int dev, int parm)
 {
   int i, n;
-  int do_input = 0;
 
   adev_t *adev = audio_engines[dev];
   dmap_t *dmap = adev->dmap_in;
@@ -216,25 +215,9 @@ vmix_record_callback (int dev, int parm)
      return;
 
   /*
-   * Check if any input applications are active. Skip input processing
-   * if it's not needed (to save CPU cycles).
+   * Always import input fragments so the record VU meters keep updating
+   * even when no application is currently capturing.
    */
-
-  for (i = 0; i < mixer->num_clientdevs; i++)
-    if (mixer->client_portc[i]->trigger_bits & PCM_ENABLE_INPUT)
-      do_input = 1;
-
-  if (!do_input) /* Skip all input processing */
-     {
-	  n = 0;
-	  while (n++ < dmap->nfrags
-		 && (int) (dmap->byte_counter - dmap->user_counter) >=
-		 dmap->fragment_size)
-	    {
-		  dmap->user_counter += dmap->fragment_size;
-	    }
-	  return;
-     }
 
   UP_STATUS (0x02);
   MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
@@ -261,15 +244,6 @@ vmix_record_callback (int dev, int parm)
       int i, p;
       unsigned char *inbuf;
 
-      if (!do_input)
-	{
-	  /*
-	   * Just skip the recorded data becaus nobody needs it.
-	   */
-	  dmap->user_counter += dmap->fragment_size;
-	  continue;
-	}
-
       for (i = 0; i < eng->channels; i++)
 	{
 	  memset (eng->chbufs[i], 0, CHBUF_SAMPLES * sizeof (vmix_sample_t));
@@ -278,8 +252,19 @@ vmix_record_callback (int dev, int parm)
       p = (int) (dmap->user_counter % dmap->bytes_in_use);
       inbuf = dmap->dmabuf + p;
 
-      eng->converter (eng, inbuf, eng->chbufs, eng->channels,
+      eng->converter (eng, inbuf, eng->chbufs, eng->hw_channels,
 		      eng->samples_per_frag);
+
+      if (eng->hw_channels == 1 && eng->channels > 1)
+	{
+	  /*
+	   * Mono input device. Duplicate the single channel to the other
+	   * channel and mirror its peak meter.
+	   */
+	  memcpy (eng->chbufs[1], eng->chbufs[0],
+		  eng->samples_per_frag * sizeof (vmix_sample_t));
+	  eng->vu[1] = eng->vu[0];
+	}
 
       for (i = 0; i < mixer->num_clientdevs; i++)
 	{
@@ -355,7 +340,7 @@ finalize_record_engine (vmix_mixer_t * mixer, int fmt, adev_t * adev,
   mixer->record_engine.fragsize = dmap->fragment_size;
 
   mixer->record_engine.samples_per_frag =
-    mixer->record_engine.fragsize / mixer->record_engine.channels /
+    mixer->record_engine.fragsize / mixer->record_engine.hw_channels /
     (mixer->record_engine.bits / 8);
 
   if (mixer->record_engine.samples_per_frag > CHBUF_SAMPLES)
@@ -394,6 +379,7 @@ void
 vmix_setup_record_engine (vmix_mixer_t * mixer, adev_t * adev, dmap_t * dmap)
 {
   int fmt;
+  int channels, hw_channels;
   int old_min;
   int frags = 0x7fff0007;	/* fragment size of 128 bytes */
 
@@ -422,32 +408,46 @@ vmix_setup_record_engine (vmix_mixer_t * mixer, adev_t * adev, dmap_t * dmap)
 
   fmt = adev->d->adrv_set_format (mixer->inputdev, fmt);
   mixer->record_engine.fmt = fmt;
+  mixer->record_engine.bits =
+    (fmt == AFMT_S32_NE || fmt == AFMT_S32_OE) ? 32 : 16;
 
 /*
  * Number of channels
  */
-  mixer->record_engine.channels = mixer->max_channels;
+  channels = mixer->max_channels;
 
-  if (mixer->record_engine.channels > MAX_REC_CHANNELS)
-     mixer->record_engine.channels = MAX_REC_CHANNELS;
+  if (channels > MAX_REC_CHANNELS)
+    channels = MAX_REC_CHANNELS;
 
   if (!mixer->multich_enable)
-    mixer->record_engine.channels = 2;
+    channels = 2;
 
-  /* Force the device to stereo before trying with (possibly) imultiple channels */
+  /* Force the device to stereo before trying with (possibly) multiple channels */
   adev->d->adrv_set_channels (mixer->inputdev, 2);
 
-  mixer->record_engine.channels = 
-    adev->d->adrv_set_channels (mixer->inputdev,
-				mixer->record_engine.channels);
+  hw_channels = adev->d->adrv_set_channels (mixer->inputdev, channels);
 
-  if (mixer->record_engine.channels > MAX_REC_CHANNELS)
+  if (hw_channels > MAX_REC_CHANNELS)
     {
       cmn_err (CE_WARN,
 	       "Number of channels (%d) is larger than maximum (%d)\n",
-	       mixer->record_engine.channels, MAX_REC_CHANNELS);
+	       hw_channels, MAX_REC_CHANNELS);
       return;
     }
+
+  if (hw_channels < 1)
+    {
+      cmn_err (CE_WARN,
+	       "Master device doesn't support suitable channel configuration\n");
+      return;
+    }
+
+  /*
+   * Mono capture devices are supported by duplicating the single channel
+   * to both stereo channels of the virtual mixer.
+   */
+  mixer->record_engine.hw_channels = hw_channels;
+  mixer->record_engine.channels = (hw_channels == 1) ? 2 : hw_channels;
 
   /*
    * Try to set the same rate than for playback.
@@ -459,13 +459,13 @@ vmix_setup_record_engine (vmix_mixer_t * mixer, adev_t * adev, dmap_t * dmap)
     frags = 0x7fff0004;		/* Use smaller fragments */
 
   audio_engines[mixer->inputdev]->hw_parms.channels =
-    mixer->record_engine.channels;
+    mixer->record_engine.hw_channels;
   audio_engines[mixer->inputdev]->hw_parms.rate = mixer->record_engine.rate;
   audio_engines[mixer->inputdev]->dmap_in->data_rate =
-    mixer->record_engine.rate * mixer->record_engine.channels *
+    mixer->record_engine.rate * mixer->record_engine.hw_channels *
     mixer->record_engine.bits / 8;
   audio_engines[mixer->inputdev]->dmap_in->frame_size =
-    mixer->record_engine.channels * mixer->record_engine.bits / 8;
+    mixer->record_engine.hw_channels * mixer->record_engine.bits / 8;
 
   old_min = adev->min_fragments;
 
@@ -487,18 +487,11 @@ vmix_setup_record_engine (vmix_mixer_t * mixer, adev_t * adev, dmap_t * dmap)
   mixer->record_engine.fragsize = dmap->fragment_size;
   adev->min_fragments = old_min;
 
-  if (mixer->record_engine.channels > 2)
+  if (mixer->record_engine.hw_channels > 2)
     {
       DDB (cmn_err
 	   (CE_CONT, "Enabling multi channel rec mode, %d hw channels\n",
-	    mixer->record_engine.channels));
-    }
-  else if (mixer->record_engine.channels != 2)
-    {
-      cmn_err (CE_WARN,
-	       "Master device doesn't support suitable channel configuration\n");
-
-      return;
+	    mixer->record_engine.hw_channels));
     }
 
   finalize_record_engine (mixer, fmt, adev, dmap);

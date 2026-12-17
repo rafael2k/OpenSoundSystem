@@ -1033,21 +1033,25 @@ feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc)
 static void
 start_input (int dev, ossusb_devc * devc, ossusb_portc * portc)
 {
-  int frag, err;
+  int err;
   oss_native_word flags;
-  adev_p adev = audio_engines[dev];
-  dmap_p dmap = adev->dmap_in;
 
   if (portc->stopping)
     return;
 
   MUTEX_ENTER_IRQDISABLE (devc->mutex, flags);
-  frag = 0;
 
+  /*
+   * Receive into tmp_buf instead of dmap->dmabuf. The URB always writes at
+   * offset 0 of its buffer, so using the dmap directly overwrote ring data
+   * at the beginning of the buffer that had not been consumed yet. This
+   * caused clicks every time the input ring wrapped when a consumer such
+   * as vmix buffers whole fragments.
+   */
   if ((err =
        udi_usb_submit_request (portc->datapipe[0], rec_callback, portc,
 			       portc->endpoint_handle, UDI_USBXFER_ISO_READ,
-			       dmap->dmabuf + frag * portc->fragment_size,
+			       portc->tmp_buf[0],
 			       portc->fragment_size)) < 0)
     {
       cmn_err (CE_WARN, "oss usbaudio: Read transfer error %d\n", err);
@@ -1408,12 +1412,43 @@ ossusb_init_audiostream (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 				    portc->num_settings, name);
     }
 
-#if 0
-  // TODO: This needs to be checked before vmix is enabled
 #ifdef CONFIG_OSS_VMIX
-  if (devc->units[portc->terminal_link].typ != TY_OUTPUT)
-     vmix_attach_audiodev(devc->osdev, portc->audio_dev, -1, 0);
-#endif
+  /*
+   * USB audio devices have no hardware peak meters. Attach vmix once all
+   * streaming interfaces have been seen so the playback stream can be paired
+   * with the capture stream. This gives the mixer VU controls for both
+   * directions; vmix handles a mono capture stream by duplicating it.
+   */
+  if (devc->num_audio_engines >= devc->nstreams)
+    {
+      int playdev = -1, recdev = -1;
+
+      for (i = 0; i < devc->num_audio_engines; i++)
+	{
+	  ossusb_portc *p = &devc->portc[i];
+	  int dev;
+
+	  if (p->devc != devc)
+	    continue;
+
+	  dev = p->audio_dev;
+	  if (dev < 0 || dev >= num_audio_engines)
+	    continue;
+	  if (p->terminal_link <= 0 || p->terminal_link > devc->nunits)
+	    continue;
+
+	  if (devc->units[p->terminal_link].typ == TY_OUTPUT)
+	    {
+	      if (recdev < 0)
+		recdev = dev;
+	    }
+	  else if (playdev < 0)
+	    playdev = dev;
+	}
+
+      if (playdev >= 0 && audio_engines[playdev]->vmix_mixer == NULL)
+	vmix_attach_audiodev (devc->osdev, playdev, recdev, 0);
+    }
 #endif
   return devc;
 }

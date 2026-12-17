@@ -96,6 +96,7 @@ typedef void (*converter_t) (vmix_engine_t * engine, void *outbuf,
 struct _vmix_engine_t
 {
   int rate, channels, fmt, bits;
+  int hw_channels;		/* Physical channels (record input may be mono) */
   int max_playahead;
   int fragsize;
   int samples_per_frag;

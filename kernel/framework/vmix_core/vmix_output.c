@@ -667,6 +667,7 @@ vmix_setup_play_engine (vmix_mixer_t * mixer, adev_t * adev, dmap_t * dmap)
       mixer->record_engine.bits = mixer->play_engine.bits;
       mixer->record_engine.fragsize = mixer->play_engine.fragsize;
       mixer->record_engine.channels = mixer->play_engine.channels;
+      mixer->record_engine.hw_channels = mixer->play_engine.channels;
       mixer->record_engine.samples_per_frag =
 	mixer->play_engine.samples_per_frag;
     }
