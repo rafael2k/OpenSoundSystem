@@ -1028,6 +1028,33 @@ feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc)
   return 0;
 }
 
+static int
+input_request_size (ossusb_portc * portc)
+{
+/*
+ * Always ask for the largest packet the endpoint can send. The device decides
+ * how many samples it puts in each packet. For example at 44.1 kHz every 10th
+ * packet has 45 samples instead of 44, and the host controller drops packets
+ * that are larger than the request.
+ */
+  unsigned char *d = portc->endpoint_desc;
+  int size = 0;
+
+  if (d != NULL)
+    {
+      int w = d[4] | (d[5] << 8);	/* wMaxPacketSize */
+
+      size = (w & 0x7ff) * (1 + ((w >> 11) & 0x3));
+    }
+
+  if (size < portc->fragment_size)
+    size = portc->fragment_size;
+  if (size > TMPBUF_SIZE)
+    size = TMPBUF_SIZE;
+
+  return size;
+}
+
 static void
 start_input (int dev, ossusb_devc * devc, ossusb_portc * portc)
 {
@@ -1050,7 +1077,7 @@ start_input (int dev, ossusb_devc * devc, ossusb_portc * portc)
        udi_usb_submit_request (portc->datapipe[0], rec_callback, portc,
 			       portc->endpoint_handle, UDI_USBXFER_ISO_READ,
 			       portc->tmp_buf[0],
-			       portc->fragment_size)) < 0)
+			       input_request_size (portc))) < 0)
     {
       cmn_err (CE_WARN, "oss usbaudio: Read transfer error %d\n", err);
       cmn_err (CE_CONT, "Endpoint %02x\n",
