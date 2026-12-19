@@ -1923,6 +1923,50 @@ mixer_dump (ossusb_devc * devc)
 }
 #endif
 
+static ossusb_devc *
+replug_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev)
+{
+/*
+ * The device was unplugged and it's back now. Continue using the same mixer
+ * device. The units are the same too but their descriptors have moved.
+ */
+  unsigned char *desc;
+  int i, p, desc_len;
+
+  desc = udi_usbdev_get_altsetting (usbdev, 0, &desc_len);
+
+  if (desc == NULL)
+    {
+      cmn_err (CE_CONT, "Can't read interface descriptors\n");
+      return NULL;
+    }
+
+  for (p = 0; p + 3 < desc_len && desc[p] > 0; p += desc[p])
+    {
+      unsigned char *d = desc + p;
+
+      if (d[1] != CS_INTERFACE || d[2] == AC_HEADER)
+	continue;
+
+      if (d[3] < devc->nunits && devc->units[d[3]].desc != NULL)
+	{
+	  devc->units[d[3]].desc = d;
+	  devc->units[d[3]].desclen = d[0];
+	}
+    }
+
+  mixer_devs[devc->mixer_dev]->enabled = 1;
+
+  /* The device has returned to its default settings */
+  for (i = 0; i < devc->ncontrols; i++)
+    read_current_value (devc, &devc->controls[i]);
+  for (i = 0; i < SOUND_MIXER_NRDEVICES; i++)
+    devc->legacy_level[i] = -1;
+  mixer_devs[devc->mixer_dev]->modify_counter++;
+
+  return devc;
+}
+
 /*ARGSUSED*/
 static ossusb_devc *
 ossusb_init_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
@@ -1935,6 +1979,10 @@ ossusb_init_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
   usb_audio_unit_t *un;
 
   /* nsettings = udi_usbdev_get_num_altsettings (usbdev); */
+
+  if (reinit && devc->mixer_dev >= 0 && devc->mixer_usbdev == usbdev)
+    return replug_audioctl (devc, usbdev);
+
   devc->mixer_usbdev = usbdev;
 
   if (!init_mixer (devc))
@@ -2448,6 +2496,7 @@ static void
 ossusb_device_disconnect (void *d)
 {
   ossusb_devc *devc = d;
+  oss_native_word flags;
   int i;
 
   if (devc == NULL)
@@ -2463,6 +2512,19 @@ ossusb_device_disconnect (void *d)
     }
 
   devc->disabled = 1;
+
+  /*
+   * Stop the streams that are open. They can only be closed after this, even
+   * if the device gets plugged back before that.
+   */
+  MUTEX_ENTER_IRQDISABLE (devc->mutex, flags);
+  for (i = 0; i < devc->num_audio_engines; i++)
+    if (devc->portc[i].open_mode != 0)
+      {
+	devc->portc[i].stopping = 1;
+	devc->portc[i].stale = 1;
+      }
+  MUTEX_EXIT_IRQRESTORE (devc->mutex, flags);
 
   for (i = 0; i < devc->num_audio_engines; i++)
     {
@@ -2578,6 +2640,7 @@ ossusb_device_attach (udi_usb_devc * usbdev, oss_device_t * osdev)
 	{
 	case 1:		/* Audiocontrol subclass */
 	  devc->main_osdev = osdev;
+	  devc->nattached = 0;
 	  if (!usb_quiet)
 	    cmn_err (CE_CONT, "%s audioctl device %s/%d - %s\n",
 		     old ? "Reinsert of an" : "New",
@@ -2591,10 +2654,17 @@ ossusb_device_attach (udi_usb_devc * usbdev, oss_device_t * osdev)
 		     old ? "Reinsert of an" : "New",
 		     devc->devpath, inum, devc->dev_name);
 	  devc->osdev->first_mixer = devc->main_osdev->first_mixer;
-	  return ossusb_init_audiostream (devc, usbdev, inum, old);
+	  devc->nattached++;
+	  if (ossusb_init_audiostream (devc, usbdev, inum, old) == NULL)
+	    return NULL;
+	  ossusb_audio_ready (devc, old);
+	  return devc;
 	  break;
 
 	case 3:		/* MIDI streaming subclass */
+	  /* Not supported but counted in the streaming interfaces */
+	  devc->nattached++;
+	  ossusb_audio_ready (devc, old);
 	  return NULL;
 	  break;
 

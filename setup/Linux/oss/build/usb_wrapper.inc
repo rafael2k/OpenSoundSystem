@@ -7,6 +7,7 @@
  * Copyright (C) 4Front Technologies 2005-2007. Released under GPL2 license.
  */
 #include "udi.h"
+#include <linux/mutex.h>
 
 #undef IO_DEBUG
 static const udi_usb_devinfo *known_devices = NULL;
@@ -40,6 +41,9 @@ struct udi_usb_devc
   int usb_version;
   struct usb_host_interface *altsetting;
 
+  oss_device_t *osdev;
+  char devpath_buf[32];
+  struct mutex lock;		/* enabled vs. usb_set_interface() */
 };
 
 struct _udi_endpoint_handle_t
@@ -117,23 +121,80 @@ dump_configs (struct usb_device *dev)
 }
 #endif
 
+/*
+ * Drop the references to the usb_device and usb_interface. They are kept
+ * after a disconnect because the device may still be open at that time, and
+ * closing it uses both of them.
+ */
+static void
+udi_put_usbdev (udi_usb_devc * devc)
+{
+  if (devc->iface != NULL)
+    usb_put_intf (devc->iface);
+  if (devc->usb_dev != NULL)
+    usb_put_dev (devc->usb_dev);
+  devc->iface = NULL;
+  devc->usb_dev = NULL;
+}
+
+/* Called after usb_deregister(), when there can't be any users left */
+static void
+udi_release_usbdevs (void)
+{
+  int i;
+
+  for (i = 0; i < ndevs; i++)
+    udi_put_usbdev (&usb_devc_list[i]);
+}
+
+/*
+ * Find the slot of an interface that has been seen earlier in the same USB
+ * port and unplugged since then. Suspend/resume looks like this too because
+ * usbcore rebinds drivers that have no suspend methods.
+ */
+static udi_usb_devc *
+udi_find_unplugged (struct usb_device *dev, struct usb_interface *iface)
+{
+  int i;
+
+  for (i = 0; i < ndevs; i++)
+    {
+      udi_usb_devc *devc = &usb_devc_list[i];
+
+      if (!devc->enabled &&
+	  devc->vendor == dev->descriptor.idVendor &&
+	  devc->product == dev->descriptor.idProduct &&
+	  devc->iface_number ==
+	  iface->altsetting[0].desc.bInterfaceNumber &&
+	  strcmp (devc->devpath_buf, dev->devpath) == 0)
+	return devc;
+    }
+
+  return NULL;
+}
+
 static int
-udi_attach_usbdev (struct usb_device *dev,
+udi_attach_usbdev (udi_usb_devc * devc,
+		   struct usb_device *dev,
 		   oss_device_t * osdev,
-		   char *devpath,
 		   struct usb_interface *iface,
 		   const struct usb_device_id *id,
 		   const udi_usb_devinfo * udi_usb_dev)
 {
   int cfg_num, ep;
 
-  udi_usb_devc *devc = &usb_devc_list[ndevs];
   struct usb_host_interface *alts;
 
-  if (ndevs >= MAX_DEVC)
+  if (devc == NULL)
     {
-      printk ("OSS: Too many USB audio/midi devices\n");
-      return -ENODEV;
+      if (ndevs >= MAX_DEVC)
+	{
+	  printk ("OSS: Too many USB audio/midi devices\n");
+	  return -ENODEV;
+	}
+      devc = &usb_devc_list[ndevs];
+      mutex_init (&devc->lock);
+      ndevs++;
     }
 
   if (udi_usb_trace > 1)
@@ -143,7 +204,13 @@ udi_attach_usbdev (struct usb_device *dev,
 	    iface->altsetting[0].desc.bInterfaceClass,
 	    iface->altsetting[0].desc.bInterfaceSubClass, udi_usb_dev->name);
 
+  usb_get_dev (dev);
+  usb_get_intf (iface);
+  mutex_lock (&devc->lock);
+  udi_put_usbdev (devc);	/* Drop the unplugged one (if any) */
+
   devc->usb_dev = dev;
+  devc->osdev = osdev;
   devc->id = id;
   devc->udi_usb_dev = udi_usb_dev;
 
@@ -155,7 +222,8 @@ udi_attach_usbdev (struct usb_device *dev,
   devc->iface_number = iface->altsetting[0].desc.bInterfaceNumber;
   devc->iface = iface;
   devc->dev_name = udi_usb_dev->name;
-  devc->devpath = devpath;
+  strncpy (devc->devpath_buf, dev->devpath, sizeof (devc->devpath_buf) - 1);
+  devc->devpath = devc->devpath_buf;
   devc->num_altsettings = iface->num_altsetting;
   devc->altsetting = iface->altsetting;
 
@@ -178,24 +246,24 @@ udi_attach_usbdev (struct usb_device *dev,
 
   cfg_num = 0;
 
-  devc->enabled = 1;
   devc->drv = drv;
+  devc->enabled = 1;
+  mutex_unlock (&devc->lock);
 
   if (udi_usb_trace > 2)
     dump_configs (dev);
 
   if ((devc->client_devc = drv->attach (devc, osdev)) == NULL)
     {
+      devc->enabled = 0;
       return -EIO;
     }
-
-  ndevs++;
 
   usb_set_intfdata (iface, devc);
   return 0;
 }
 
-static char *prev_devices[32] = { NULL };
+static char *prev_devices[MAX_DEVC] = { NULL };
 static int nprev_devices = 0;
 
 static int
@@ -208,11 +276,22 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
 
   char nick[32];
   int inst = 0;
+  udi_usb_devc *slot;
 
   struct usb_device *dev = interface_to_usbdev (iface);
 
-  if (ncalls++ > 100)
-    return -EIO;
+  if ((slot = udi_find_unplugged (dev, iface)) != NULL)
+    {
+      /* Replugged. Use the same osdev so that the device names don't change */
+      osdev = slot->osdev;
+      goto known_osdev;
+    }
+
+  if (ncalls++ > 100 || nprev_devices >= MAX_DEVC || ndevs >= MAX_DEVC)
+    {
+      printk ("OSS: Too many USB audio/midi devices\n");
+      return -EIO;
+    }
 
   sprintf (nick, "usb%04x%04x-", dev->descriptor.idVendor,
 	   dev->descriptor.idProduct);
@@ -231,8 +310,7 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
 
   prev_devices[nprev_devices] = oss_pmalloc (strlen (nick) + 1);
   strcpy (prev_devices[nprev_devices], nick);
-  if (nprev_devices < 32)
-    nprev_devices++;
+  nprev_devices++;
 
   if ((osdev = osdev_create (dip, DRV_USB, inst, nick, NULL)) == NULL)
     {
@@ -241,6 +319,7 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
   osdev_set_owner (osdev, THIS_MODULE);
   osdev_set_major (osdev, usb_major);
 
+known_osdev:
   i = 0;
   if (udi_usb_trace > 1)
     printk ("\n\nProbing dev=%s id=%x:%x/%d\n", dev->devpath,
@@ -255,7 +334,7 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
 	{
 	  int ret;
 	  const udi_usb_devinfo *d = &known_devices[i];
-	  ret = udi_attach_usbdev (dev, osdev, dev->devpath, iface, id, d);
+	  ret = udi_attach_usbdev (slot, dev, osdev, iface, id, d);
 	  return ret;
 	}
       else
@@ -266,7 +345,7 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
   {
     int ret;
     const udi_usb_devinfo *d = &known_devices[i];
-    ret = udi_attach_usbdev (dev, osdev, dev->devpath, iface, id, d);
+    ret = udi_attach_usbdev (slot, dev, osdev, iface, id, d);
     return ret;
   }
 
@@ -289,7 +368,14 @@ udi_usb_disconnect (struct usb_interface *iface)
     printk ("OSS: Disconnect USB device %x:%x %s\n", devc->vendor,
 	    devc->product, devc->udi_usb_dev->name);
   devc->drv->disconnect (devc->client_devc);
+
+  /*
+   * usbcore removes the interfaces after this. Wait until an open or close
+   * that is just switching the altsetting is ready.
+   */
+  mutex_lock (&devc->lock);
   devc->enabled = 0;
+  mutex_unlock (&devc->lock);
 }
 
 static struct usb_driver oss_usb = {
@@ -367,7 +453,14 @@ udi_usbdev_set_interface (udi_usb_devc * usbdev, int inum, int altset)
 {
   udi_usb_devc *devc = (udi_usb_devc *) usbdev;
 
-  return usb_set_interface (devc->usb_dev, inum, altset);
+  int err = -ENODEV;
+
+  mutex_lock (&devc->lock);
+  if (devc->enabled)
+    err = usb_set_interface (devc->usb_dev, inum, altset);
+  mutex_unlock (&devc->lock);
+
+  return err;
 }
 
 unsigned char *
@@ -605,7 +698,8 @@ struct udi_usb_request
   struct urb *urb;
   udi_usb_complete_func_t callback;
   void *callback_arg;
-  int active;
+  int active;			/* Submitted and not completed yet */
+  int in_callback;		/* The completion callback is running */
   void *data;
 };
 
@@ -631,7 +725,18 @@ udi_usb_request_t
       return NULL;
     }
 
-  rq->urb->dev = devc->usb_dev;
+  /* The request may outlive the device (unplugged while open) */
+  mutex_lock (&devc->lock);
+  if (devc->enabled)
+    rq->urb->dev = usb_get_dev (devc->usb_dev);
+  mutex_unlock (&devc->lock);
+
+  if (rq->urb->dev == NULL)	/* Just unplugged */
+    {
+      usb_free_urb (rq->urb);
+      kfree (rq);
+      return NULL;
+    }
   rq->urb->number_of_packets = nframes;
   rq->active = 0;
 
@@ -646,6 +751,7 @@ udi_usb_free_request (udi_usb_request_t * request)
 
   udi_usb_cancel_request (request);
 
+  usb_put_dev (request->urb->dev);
   usb_free_urb (request->urb);
   kfree (request);
 }
@@ -660,9 +766,22 @@ static void
 complete_func (struct urb *urb)
 {
   udi_usb_request_t *request = urb->context;
+  int status = urb->status;
 
+  request->in_callback = 1;
+  smp_wmb ();			/* See udi_usb_cancel_request() */
   request->active = 0;
-  request->callback (request, request->callback_arg);
+
+  /*
+   * Don't call the driver if the request was cancelled or the device is
+   * gone. The callbacks would just try to submit the next transfer.
+   */
+  if (status != -ENOENT && status != -ECONNRESET && status != -ESHUTDOWN &&
+      status != -ENODEV)
+    request->callback (request, request->callback_arg);
+
+  smp_wmb ();
+  request->in_callback = 0;
 }
 
 int
@@ -674,11 +793,20 @@ udi_usb_submit_request (udi_usb_request_t * request,
   struct urb *urb;
   struct usb_device *d;
   int i, err;
-  int endpoint = eph->desc[2] & 0x7f;
+  int endpoint;
 
-  if (request == NULL)
+  if (request == NULL || eph == NULL || data == NULL)
     return -EINVAL;
 
+  /*
+   * Never touch the URB of a transfer that is still in flight. Claim the
+   * request before submitting because it may complete before
+   * usb_submit_urb() returns.
+   */
+  if (cmpxchg (&request->active, 0, 1) != 0)
+    return -EBUSY;
+
+  endpoint = eph->desc[2] & 0x7f;
   urb = request->urb;
   d = urb->dev;
   request->callback = callback;
@@ -731,19 +859,20 @@ udi_usb_submit_request (udi_usb_request_t * request,
 
     default:
       printk ("udi usb: Bad xfer type %d\n", xfer_type);
+      request->active = 0;
       return -EINVAL;
     }
 
 #ifdef SLAB_ATOMIC
-  if ((err = usb_submit_urb (request->urb, SLAB_ATOMIC)) >= 0)
-    request->active = 1;
+  err = usb_submit_urb (request->urb, SLAB_ATOMIC);
 #else
   /*
    * Linux 2.6.20 and later don't have SLAB_ATOMIC
    */
-  if ((err = usb_submit_urb (request->urb, GFP_ATOMIC)) >= 0)
-    request->active = 1;
+  err = usb_submit_urb (request->urb, GFP_ATOMIC);
 #endif
+  if (err < 0)
+    request->active = 0;
   return err;
 }
 
@@ -756,8 +885,24 @@ udi_usb_request_actlen (udi_usb_request_t * request)
 void
 udi_usb_cancel_request (udi_usb_request_t * request)
 {
-  if (request == NULL || !request->active)
+  if (request == NULL)
     return;
+
+  if (!request->active)
+    {
+      /*
+       * The transfer has completed but the callback may still be running on
+       * another CPU. Wait for it, the caller is about to free the buffers.
+       * Check active again in case the callback submitted the next transfer.
+       */
+      smp_rmb ();
+      if (!request->in_callback)
+	{
+	  smp_rmb ();
+	  if (!request->active)
+	    return;
+	}
+    }
 
   usb_kill_urb (request->urb);
 

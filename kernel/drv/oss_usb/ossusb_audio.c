@@ -674,6 +674,8 @@ usbaudio_open (int dev, int mode, int open_flags)
       return OSS_EBUSY;
     }
   portc->open_mode = mode;
+  portc->stale = 0;
+  portc->prepared_modes = 0;
   MUTEX_EXIT_IRQRESTORE (devc->mutex, flags);
 
   if ((err = prepare_altsetting (devc, portc, portc->act_setting)) < 0)
@@ -690,6 +692,13 @@ usbaudio_open (int dev, int mode, int open_flags)
 	CONTIG_MALLOC (devc->osdev, TMPBUF_SIZE, MEMLIMIT_32BITS, &phaddr, portc->tmpbuf_dma_handle[i]);
   }
 
+  if (portc->tmp_buf[0] == NULL || portc->tmp_buf[1] == NULL)
+    {
+      usbaudio_close (dev, mode);
+      cmn_err (CE_WARN, "Cannot allocate transfer buffers\n");
+      return OSS_ENOMEM;
+    }
+
   if ((err =
        udi_usbdev_set_interface (portc->usbdev, portc->if_number,
 				 portc->act_setting)) < 0)
@@ -700,8 +709,6 @@ usbaudio_open (int dev, int mode, int open_flags)
       // portc->open_mode = 0;
       //return err;
     }
-
-  portc->curr_datapipe = 0;
 
   if ((portc->endpoint_handle =
        udi_open_endpoint (portc->usbdev, portc->endpoint_desc)) == NULL)
@@ -738,9 +745,11 @@ usbaudio_close (int dev, int mode)
   int i;
 
   usbaudio_reset (dev);
+  portc->stopping = 1;
 
   for (i = 0; i < 2; i++)
     {
+      /* This waits until the callback has returned */
       if (portc->datapipe[i] != NULL)
 	{
 	  udi_usb_free_request (portc->datapipe[i]);
@@ -781,7 +790,8 @@ usbaudio_start_input (int dev, oss_native_word buf, int count, int fragsize,
     return;
 }
 
-static int feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc);
+static int feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc,
+			int pn);
 static void start_input (int dev, ossusb_devc * devc, ossusb_portc * portc);
 
 static int
@@ -853,7 +863,12 @@ play_callback (udi_usb_request_t * request, void *arg)
 {
   ossusb_portc *portc = arg;
 
-  feed_output (portc->audio_dev, portc->devc, portc);
+  if (portc->stopping)
+    return;
+
+  /* Refill the request that completed. The other one is still playing. */
+  feed_output (portc->audio_dev, portc->devc, portc,
+	       request == portc->datapipe[0] ? 0 : 1);
   oss_audio_outputintr (portc->audio_dev,
 			AINTR_NO_POINTER_UPDATES | AINTR_LOCALQUEUE);
 }
@@ -870,6 +885,9 @@ rec_callback (udi_usb_request_t * request, void *arg)
       cmn_err (CE_WARN, "Bad portc\n");
       return;
     }
+
+  if (portc->stopping)
+    return;
 
   dmap = audio_engines[portc->audio_dev]->dmap_in;
   len = udi_usb_request_actlen (request);
@@ -994,9 +1012,9 @@ output_convert (ossusb_devc * devc, ossusb_portc * portc, dmap_p dmap,
 }
 
 static int
-feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc)
+feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc, int pn)
 {
-  int pn, pos, len;
+  int pos, len;
   oss_native_word flags;
   adev_p adev = audio_engines[dev];
   dmap_p dmap = adev->dmap_out;
@@ -1009,9 +1027,6 @@ feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc)
       return 0;
     }
 
-  pn = portc->curr_datapipe;
-  portc->curr_datapipe = (portc->curr_datapipe + 1) % NR_DATAPIPES;
-
   pos = (int) (dmap->byte_counter % dmap->bytes_in_use);
   len = portc->fragment_size;
 
@@ -1022,8 +1037,8 @@ feed_output (int dev, ossusb_devc * devc, ossusb_portc * portc)
       portc->overflow_samples = portc->overflow_samples % 1000;
     }
 
-  output_convert (devc, portc, dmap, dmap->dmabuf, pos, pn, len);
-  oss_audio_inc_byte_counter (dmap, len);
+  if (output_convert (devc, portc, dmap, dmap->dmabuf, pos, pn, len) >= 0)
+    oss_audio_inc_byte_counter (dmap, len);
   MUTEX_EXIT_IRQRESTORE (devc->mutex, flags);
   return 0;
 }
@@ -1077,7 +1092,8 @@ start_input (int dev, ossusb_devc * devc, ossusb_portc * portc)
        udi_usb_submit_request (portc->datapipe[0], rec_callback, portc,
 			       portc->endpoint_handle, UDI_USBXFER_ISO_READ,
 			       portc->tmp_buf[0],
-			       input_request_size (portc))) < 0)
+			       input_request_size (portc))) < 0
+      && err != OSS_EBUSY)	/* EBUSY=still running after a quick restart */
     {
       cmn_err (CE_WARN, "oss usbaudio: Read transfer error %d\n", err);
       cmn_err (CE_CONT, "Endpoint %02x\n",
@@ -1092,8 +1108,11 @@ usbaudio_trigger (int dev, int state)
   ossusb_devc *devc = audio_engines[dev]->devc;
   ossusb_portc *portc = audio_engines[dev]->portc;
 
-  if (devc->disabled)
-    return;
+  if (devc->disabled || portc->stale)
+    {
+      portc->stopping = 1;
+      return;
+    }
 
   if (portc->open_mode & PCM_ENABLE_OUTPUT)
     {
@@ -1101,11 +1120,10 @@ usbaudio_trigger (int dev, int state)
 	  && (state & PCM_ENABLE_OUTPUT))
 	{
 	  portc->prepared_modes &= ~PCM_ENABLE_OUTPUT;
-	  portc->curr_datapipe = 0;
 	  portc->stopping = 0;
 
-	  feed_output (dev, devc, portc);
-	  feed_output (dev, devc, portc);
+	  feed_output (dev, devc, portc, 0);
+	  feed_output (dev, devc, portc, 1);
 	}
       else if (!(state & PCM_ENABLE_OUTPUT))
 	{
@@ -1114,7 +1132,6 @@ usbaudio_trigger (int dev, int state)
 	  udi_usb_cancel_request (portc->datapipe[0]);
 	  udi_usb_cancel_request (portc->datapipe[1]);
 #endif
-	  portc->curr_datapipe = 0;
 	}
     }
 
@@ -1134,7 +1151,6 @@ usbaudio_trigger (int dev, int state)
 	  udi_usb_cancel_request (portc->datapipe[0]);
 	  udi_usb_cancel_request (portc->datapipe[1]);
 #endif
-	  portc->curr_datapipe = 0;
 	}
     }
 }
@@ -1153,9 +1169,8 @@ usbaudio_prepare_for_input (int dev, int bsize, int bcount)
   ossusb_portc *portc = audio_engines[dev]->portc;
   adev_p adev = audio_engines[dev];
 
-  if (devc->disabled)
+  if (devc->disabled || portc->stale)
     return OSS_EPIPE;
-
 
   if (adev->flags & ADEV_NOINPUT)
     return OSS_ENOTSUP;
@@ -1182,7 +1197,7 @@ usbaudio_prepare_for_output (int dev, int bsize, int bcount)
   ossusb_portc *portc = audio_engines[dev]->portc;
   adev_p adev = audio_engines[dev];
 
-  if (devc->disabled)
+  if (devc->disabled || portc->stale)
     return OSS_EPIPE;
 
   if (adev->flags & ADEV_NOOUTPUT)
@@ -1293,12 +1308,6 @@ ossusb_init_audiostream (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 
   ossusb_portc *portc;
 
-  if (devc->num_audio_engines >= MAX_PORTC)
-    {
-      cmn_err (CE_CONT, "usbaudio: Too many audio streaming interfaces\n");
-      return devc;
-    }
-
   if (usbdev == NULL)
     {
       cmn_err (CE_CONT, "usbaudio: usbdev==NULL\n");
@@ -1317,12 +1326,26 @@ ossusb_init_audiostream (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 
   if (reinit)
     for (i = 0; i < devc->num_audio_engines; i++)
-      if (devc->portc[i].orig_endpoint_desc == endpoint_desc)	/* Already registered this */
+      if (devc->portc[i].devc == devc && devc->portc[i].usbdev == usbdev)
 	{
-	  prepare_altsetting (devc, &devc->portc[i],
-			      devc->portc[i].act_setting);
+	  /*
+	   * Replugged. Use the same audio engine again. The old descriptors
+	   * are gone so parse the new ones.
+	   */
+	  int setting = devc->portc[i].act_setting;
+
+	  devc->portc[i].endpoint_desc = endpoint_desc;
+	  devc->portc[i].orig_endpoint_desc = endpoint_desc;
+	  devc->portc[i].act_setting = -1;
+	  prepare_altsetting (devc, &devc->portc[i], setting);
 	  return devc;
 	}
+
+  if (devc->num_audio_engines >= MAX_PORTC)
+    {
+      cmn_err (CE_CONT, "usbaudio: Too many audio streaming interfaces\n");
+      return devc;
+    }
 
   portc = &devc->portc[devc->num_audio_engines];
   portc_num = devc->num_audio_engines;
@@ -1437,45 +1460,75 @@ ossusb_init_audiostream (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
 				    portc->num_settings, name);
     }
 
-#ifdef CONFIG_OSS_VMIX
-  /*
-   * USB audio devices have no hardware peak meters. Attach vmix once all
-   * streaming interfaces have been seen so the playback stream can be paired
-   * with the capture stream. This gives the mixer VU controls for both
-   * directions; vmix handles a mono capture stream by duplicating it.
-   */
-  if (devc->num_audio_engines >= devc->nstreams)
-    {
-      int playdev = -1, recdev = -1;
-
-      for (i = 0; i < devc->num_audio_engines; i++)
-	{
-	  ossusb_portc *p = &devc->portc[i];
-	  int dev;
-
-	  if (p->devc != devc)
-	    continue;
-
-	  dev = p->audio_dev;
-	  if (dev < 0 || dev >= num_audio_engines)
-	    continue;
-	  if (p->terminal_link <= 0 || p->terminal_link > devc->nunits)
-	    continue;
-
-	  if (devc->units[p->terminal_link].typ == TY_OUTPUT)
-	    {
-	      if (recdev < 0)
-		recdev = dev;
-	    }
-	  else if (playdev < 0)
-	    playdev = dev;
-	}
-
-      if (playdev >= 0 && audio_engines[playdev]->vmix_mixer == NULL)
-	vmix_attach_audiodev (devc->osdev, playdev, recdev, 0);
-    }
-#endif
   return devc;
+}
+
+void
+ossusb_audio_ready (ossusb_devc * devc, int replugged)
+{
+/*
+ * Called after each streaming interface of the device has been attached.
+ *
+ * USB audio devices have no hardware peak meters. Attach vmix once all
+ * streaming interfaces have been seen so that the playback stream can be
+ * paired with the capture stream. This gives the mixer VU controls for both
+ * directions; vmix handles a mono capture stream by duplicating it.
+ */
+#ifdef CONFIG_OSS_VMIX
+  int playdev = -1, recdev = -1;
+  int i;
+
+  if (devc->nattached < devc->nstreams)
+    return;			/* More interfaces to come */
+
+  for (i = 0; i < devc->num_audio_engines; i++)
+    {
+      ossusb_portc *p = &devc->portc[i];
+      int dev;
+
+      if (p->devc != devc)
+	continue;
+
+      dev = p->audio_dev;
+      if (dev < 0 || dev >= num_audio_engines || !audio_engines[dev]->enabled)
+	continue;
+      if (p->terminal_link <= 0 || p->terminal_link > devc->nunits)
+	continue;
+
+      if (devc->units[p->terminal_link].typ == TY_OUTPUT)
+	{
+	  if (recdev < 0)
+	    recdev = dev;
+	}
+      else if (playdev < 0)
+	playdev = dev;
+    }
+
+  if (playdev < 0)
+    return;
+
+  if (audio_engines[playdev]->vmix_mixer != NULL)
+    {
+      /* Continue playing/recording if vmix was in use during the replug */
+      if (replugged)
+	vmix_restart_audiodev (playdev);
+      return;
+    }
+
+  /*
+   * Vmix doesn't do sample rate conversions for input. Leave the capture
+   * stream alone if it can't run at the playback rate (48 kHz if possible).
+   */
+  if (recdev >= 0)
+    {
+      int rate = usbaudio_set_rate (playdev, 48000);
+
+      if (usbaudio_set_rate (recdev, rate) != rate)
+	recdev = -1;
+    }
+
+  vmix_attach_audiodev (devc->osdev, playdev, recdev, 0);
+#endif
 }
 
 /*ARGSUSED*/

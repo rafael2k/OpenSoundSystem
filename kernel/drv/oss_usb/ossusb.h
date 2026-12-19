@@ -127,6 +127,7 @@ typedef struct
   int permitted_modes;
   int prepared_modes;
   int stopping;
+  int stale;			/* Was open when the device was unplugged */
 
   int speed;
   int bytes_per_sample;
@@ -137,7 +138,6 @@ typedef struct
 
 #define NR_DATAPIPES	2
   udi_usb_request_t *datapipe[NR_DATAPIPES];
-  int curr_datapipe;
   int fragment_size;		/* Bytes per (1ms) USB tick */
   int overflow_samples, overflow_size;
   int convert_3byte;
@@ -212,6 +212,7 @@ struct ossusb_devc
 /* Audio stuff */
   int num_audio_engines, num_inputs, num_outputs;
   int nstreams;			/* Number of streaming interfaces (UAC1) */
+  int nattached;		/* Streaming interfaces seen since (re)plug */
   ossusb_portc portc[MAX_PORTC];
 
 /* MIDI stuff */
@@ -239,6 +240,7 @@ extern int usb_trace, usb_quiet;
 extern ossusb_devc *ossusb_init_audiostream (ossusb_devc * devc,
 					     udi_usb_devc * usbdev, int inum,
 					     int reinit);
+extern void ossusb_audio_ready (ossusb_devc * devc, int replugged);
 extern ossusb_devc *ossusb_init_midistream (ossusb_devc * devc,
 					    udi_usb_devc * usbdev, int inum,
 					    int reinit);

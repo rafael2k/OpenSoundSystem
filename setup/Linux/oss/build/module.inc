@@ -173,6 +173,7 @@ usbdrv_exit (void)
   if (!DRIVER_DETACH (osdev))
     printk (KERN_ALERT DRIVER_NICK ": Unloading busy device\n");
   usb_deregister (&oss_usb);
+  udi_release_usbdevs ();
   udi_usb_installed = 0;
   known_devices = NULL;
   osdev_delete (osdev);
