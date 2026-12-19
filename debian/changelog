@@ -1,3 +1,12 @@
+oss4 (4.2-build2020-15) unstable; urgency=medium
+
+  * oss_usb: restore the volume, mute and other mixer settings after a
+    replug instead of using the defaults of the device.
+  * oss_usb: keep the old mixer value if writing to the device fails.
+  * oss4-dkms: install the lynxone module too.
+
+ -- Rafael Diniz <rafael@riseup.net>  Sat, 19 Dec 2026 21:59:53 +0000
+
 oss4 (4.2-build2020-14) unstable; urgency=medium
 
   * oss_usb: unplugging and replugging works. The same device nodes, mixer
