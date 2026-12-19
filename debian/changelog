@@ -1,3 +1,24 @@
+oss4 (4.2-build2020-14) unstable; urgency=medium
+
+  * oss_usb: unplugging and replugging works. The same device nodes, mixer
+    and vmix instance are used again after a replug or suspend/resume, and
+    applications that kept the device open continue playing. Unplugging a
+    device that is in use no longer triggers "URB submitted while active"
+    warnings, use-after-free or crashes.
+  * oss_usb: fix 24 bit capture (wrong byte order, samples lost each time
+    the buffer wrapped).
+  * oss_usb: request full size packets when recording. Every 10th packet
+    was dropped at 44.1 kHz.
+  * oss_usb: attach vmix, with VU meters for playback and capture. Don't
+    overwrite unread input data (clicks).
+  * vmix: support mono capture devices.
+  * vmix: serialize starting and stopping the master device. Concurrent
+    opens and closes could close it twice. Don't leak client engines.
+  * audio_core: complete the close of a device that was unplugged.
+  * audio_core: fix a faint buzz at the end of playback.
+
+ -- Rafael Diniz <rafael@riseup.net>  Sat, 19 Dec 2026 10:40:16 +0000
+
 oss4 (4.2-build2020-13) unstable; urgency=medium
 
   * oss_usb: keep recording after an empty isochronous transfer (capture
