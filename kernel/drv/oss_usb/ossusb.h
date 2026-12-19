@@ -105,6 +105,7 @@ typedef struct
   usb_audio_unit_t *unit;
   int index;
   int flags;
+#define CTL_KNOWN	0x01	/* value has been read from or written to the device */
   int min_ch, max_ch;
   int global;
   int chmask;

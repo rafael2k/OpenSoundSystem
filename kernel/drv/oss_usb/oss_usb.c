@@ -286,6 +286,11 @@ write_feature_value (ossusb_devc * devc, usb_control_t * c, int value)
 				     buf,	// buffer
 				     l,	// buflen
 				     OSS_HZ * 2);
+      if (len < 0)
+	{
+	  cmn_err (CE_CONT, "feature write error %d\n", len);
+	  return len;
+	}
     }
   else
     return left;		/* Mono control: a single 0-255 value */
@@ -355,7 +360,7 @@ write_mixer_value (ossusb_devc * devc, usb_control_t * c, int value)
   if (len < 0)
     {
       cmn_err (CE_CONT, "mixer write error %d\n", len);
-      return 0;
+      return OSS_EIO;
     }
 
   return value;
@@ -410,6 +415,7 @@ read_current_value (ossusb_devc * devc, usb_control_t * c)
     return 0;
 
   c->value = v;
+  c->flags |= CTL_KNOWN;
 
   return 1;
 }
@@ -436,7 +442,7 @@ write_current_value (ossusb_devc * devc, usb_control_t * c, int value)
       if (err < 0)
 	{
 	  cmn_err (CE_CONT, "Selector write error %d\n", err);
-	  return 0;
+	  return OSS_EIO;
 	}
       break;
 
@@ -453,6 +459,30 @@ write_current_value (ossusb_devc * devc, usb_control_t * c, int value)
     }
 
   return value;
+}
+
+static void
+restore_ctl (ossusb_devc * devc, usb_control_t * c)
+{
+/*
+ * The device has been replugged and returned to its default settings. Set the
+ * control back to the value it had before that.
+ */
+  int v;
+
+  if (!(c->flags & CTL_KNOWN))
+    {
+      read_current_value (devc, c);
+      return;
+    }
+
+  if (read_unit (devc, c, GET_CUR, &v) && v == c->value)
+    return;
+
+  if ((v = write_current_value (devc, c, c->value)) < 0)
+    read_current_value (devc, c);
+  else
+    c->value = v;
 }
 
 static void
@@ -485,6 +515,7 @@ init_ctl (ossusb_devc * devc, usb_control_t * c, usb_audio_unit_t * un,
   c->max = 255;
   c->chmask = chmask;
   c->value = 0;
+  c->flags = 0;
 
   if (index != 1)		/* Not volume control */
     {
@@ -581,7 +612,12 @@ mixer_func (int dev, int ctrl, unsigned int cmd, int value)
   if (cmd != SNDCTL_MIX_WRITE)
     return OSS_EINVAL;
 
-  value = c->value = write_current_value (devc, c, value);
+  /* Keep the old value if the device didn't accept this one */
+  if ((value = write_current_value (devc, c, value)) < 0)
+    return value;
+
+  c->value = value;
+  c->flags |= CTL_KNOWN;
 
   return value;
 }
@@ -1404,7 +1440,7 @@ static int
 legacy_write (ossusb_devc * devc, int ch, int *arg)
 {
   usb_control_t *c = &devc->legacy_ctl[ch];
-  int i, err, left, right;
+  int i, value, left, right;
 
   left = *arg & 0xff;
   right = (*arg >> 8) & 0xff;
@@ -1415,10 +1451,12 @@ legacy_write (ossusb_devc * devc, int ch, int *arg)
   if (legacy_is_mono (c))
     right = left;
 
-  if ((err = write_feature_value (devc, c, legacy_to_ctl (c, left) |
-				  (legacy_to_ctl (c, right) << 8))) < 0)
-    return err;
+  if ((value = write_feature_value (devc, c, legacy_to_ctl (c, left) |
+				    (legacy_to_ctl (c, right) << 8))) < 0)
+    return value;
 
+  c->value = value;
+  c->flags |= CTL_KNOWN;
   devc->legacy_level[ch] = left | (right << 8);
 
   /* Keep the mixer_ext sliders of the same control in step */
@@ -1931,7 +1969,7 @@ replug_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev)
  * device. The units are the same too but their descriptors have moved.
  */
   unsigned char *desc;
-  int i, p, desc_len;
+  int i, j, p, desc_len;
 
   desc = udi_usbdev_get_altsetting (usbdev, 0, &desc_len);
 
@@ -1957,11 +1995,23 @@ replug_audioctl (ossusb_devc * devc, udi_usb_devc * usbdev)
 
   mixer_devs[devc->mixer_dev]->enabled = 1;
 
-  /* The device has returned to its default settings */
   for (i = 0; i < devc->ncontrols; i++)
-    read_current_value (devc, &devc->controls[i]);
+    restore_ctl (devc, &devc->controls[i]);
+
+  /* Legacy volumes that don't have a mixer_ext slider (usb_mixerstyle=0) */
   for (i = 0; i < SOUND_MIXER_NRDEVICES; i++)
-    devc->legacy_level[i] = -1;
+    if (devc->devmask & (1 << i))
+      {
+	usb_control_t *c = &devc->legacy_ctl[i];
+
+	for (j = 0; j < devc->ncontrols; j++)
+	  if (devc->controls[j].unit == c->unit &&
+	      devc->controls[j].index == c->index)
+	    break;
+
+	if (j == devc->ncontrols)
+	  restore_ctl (devc, c);
+      }
   mixer_devs[devc->mixer_dev]->modify_counter++;
 
   return devc;
