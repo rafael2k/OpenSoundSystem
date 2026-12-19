@@ -787,61 +787,59 @@ static void start_input (int dev, ossusb_devc * devc, ossusb_portc * portc);
 static int
 copy_input (ossusb_portc * portc, dmap_t * dmap, unsigned char *buf, int len)
 {
+/*
+ * Copy a received packet to the DMA buffer. Returns the number of bytes
+ * stored, which is 4/3 of the packet size with 24 bit devices.
+ */
   int outlen = 0;
   int offs;
 
+  if (dmap == NULL || dmap->dmabuf == NULL || dmap->bytes_in_use < 4)
+    return 0;
+
   offs = (int) (dmap->byte_counter % dmap->bytes_in_use);
 
-  while (len > 0)
+  if (portc->convert_3byte)
     {
-      int l;
-      l = len;
+      int n = len / 3;		/* Samples */
 
-      if (portc->convert_3byte)
+      while (n > 0)
 	{
-	  int i, n;
-	  int *dmabuf;
+	  int i, l = n;
+	  int *dmabuf = (int *) (dmap->dmabuf + offs);
 
-	  l = (l * 4) / 3;
 	  /* Check for buffer wraparound */
-	  if (offs + l > dmap->bytes_in_use)
-	    l = dmap->bytes_in_use - offs;
+	  if (l > (dmap->bytes_in_use - offs) / 4)
+	    l = (dmap->bytes_in_use - offs) / 4;
 
-	  n = (l / 4);
-
-	  if (dmap == NULL || dmap->dmabuf == NULL)
-	    return outlen;
-
-	  dmabuf = (int *) (dmap->dmabuf + offs);
-
-	  for (i = 0; i < n; i++)
+	  for (i = 0; i < l; i++)
 	    {
-	      int v;
-
-	      v = buf[2] | (buf[1] << 8) | (buf[0] << 16);
-	      *dmabuf++ = v;
+	      /* Little endian 24 bit to the upper bits of a 32 bit sample */
+	      *dmabuf++ = (int) (((unsigned int) buf[2] << 24) |
+				 ((unsigned int) buf[1] << 16) |
+				 ((unsigned int) buf[0] << 8));
 	      buf += 3;
 	    }
 
-	  outlen += l;
-	}
-      else
-	{
-	  unsigned char *dmabuf;
-	  dmabuf = dmap->dmabuf;
-
-	  if (dmap == NULL || dmap->dmabuf == NULL)
-	    return outlen;
-
-	  /* Check for buffer wraparound */
-	  if (offs + l > dmap->bytes_in_use)
-	    l = dmap->bytes_in_use - offs;
-
-	  memcpy (dmabuf + offs, buf, l);
-	  outlen += l;
-	  buf += l;
+	  n -= l;
+	  outlen += l * 4;
+	  offs = 0;
 	}
 
+      return outlen;
+    }
+
+  while (len > 0)
+    {
+      int l = len;
+
+      /* Check for buffer wraparound */
+      if (offs + l > dmap->bytes_in_use)
+	l = dmap->bytes_in_use - offs;
+
+      memcpy (dmap->dmabuf + offs, buf, l);
+      outlen += l;
+      buf += l;
       len -= l;
       offs = 0;
     }
