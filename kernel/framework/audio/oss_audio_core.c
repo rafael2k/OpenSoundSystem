@@ -913,7 +913,7 @@ oss_audio_post (adev_p adev)
   limit = dmap->byte_counter + dmap->bytes_in_use;
   if (limit > dmap->user_counter + dmap->bytes_in_use)
     limit = dmap->user_counter + dmap->bytes_in_use;
-  n = (int) (limit - dmap->user_counter) + 1;
+  n = (int) (limit - dmap->user_counter);
   p = (int) (dmap->user_counter % dmap->bytes_in_use);	/* Current ptr */
   for (i = 0; i < n; i++)
     {
@@ -972,7 +972,7 @@ oss_audio_sync (adev_p adev)
 	limit = dmap->user_counter + dmap->bytes_in_use;
 
       p = (int) (dmap->user_counter % dmap->bytes_in_use);	/* Current ptr */
-      n = (int) (limit - dmap->user_counter) + 1;
+      n = (int) (limit - dmap->user_counter);
       for (i = 0; i < n; i++)
 	{
 	  dmap->dmabuf[p] = dmap->neutral_byte;
