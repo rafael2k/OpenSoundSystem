@@ -913,7 +913,7 @@ oss_audio_post (adev_p adev)
   limit = dmap->byte_counter + dmap->bytes_in_use;
   if (limit > dmap->user_counter + dmap->bytes_in_use)
     limit = dmap->user_counter + dmap->bytes_in_use;
-  n = (int) (limit - dmap->user_counter);
+  n = (int) (limit - dmap->user_counter) + 1;
   p = (int) (dmap->user_counter % dmap->bytes_in_use);	/* Current ptr */
   for (i = 0; i < n; i++)
     {
@@ -1263,15 +1263,23 @@ oss_audio_release (int dev, struct fileinfo *file)
 
   adev = audio_engines[dev];
 
-  if (adev->unloaded || !adev->enabled)
+  if (adev->unloaded)
     {
       cmn_err (CE_CONT, "Audio device %s not available - close aborted\n",
 	       adev->name);
       return;
     }
 
-  oss_audio_post (adev);
-  oss_audio_sync (adev);
+  /*
+   * A disabled device was unplugged while it was open. There is nothing to
+   * play the remaining data but the close must be completed. Otherwise the
+   * device would stay busy (and its buffers allocated) after it returns.
+   */
+  if (adev->enabled)
+    {
+      oss_audio_post (adev);
+      oss_audio_sync (adev);
+    }
 
 #ifdef CONFIG_OSSD
   ossd_event (adev->engine_num, OSSD_EV_CLOSE);
