@@ -393,6 +393,13 @@ oss_udelay (unsigned long d)
   udelay (d);
 }
 
+/* Not interruptible by signals. Process context only. */
+void
+oss_msleep (int ms)
+{
+  msleep (ms);
+}
+
 oss_mutex_t
 oss_mutex_init (void)
 {
@@ -2193,6 +2200,7 @@ EXPORT_SYMBOL (mixer_ext_set_vmix_init_fn);
 #ifdef CONFIG_OSS_VMIX
 EXPORT_FUNC (vmix_attach_audiodev);
 EXPORT_FUNC (vmix_detach_audiodev);
+EXPORT_FUNC (vmix_restart_audiodev);
 EXPORT_FUNC (vmix_change_devnames);
 #endif
 EXPORT_SYMBOL (mixer_ext_set_strings);

@@ -129,6 +129,7 @@ struct _vmix_mixer_t		/* Instance specific data */
   int open_devices, open_inputs;
   struct fileinfo master_finfo, input_finfo;
   int masterdev_opened;
+  int engines_busy;		/* See lock_engines() */
 
   int vmix_flags;		/* Copy of adev[master]->vmix_flags */
 

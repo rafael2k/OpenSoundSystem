@@ -50,6 +50,7 @@ extern void vmix_core_uninit (void);
 extern void vmix_core_init (oss_device_t *osdev);
 extern int vmix_attach_audiodev(oss_device_t *osdev, int masterdev, int input_master, unsigned int attach_flags);
 extern int vmix_detach_audiodev(int masterdev);
+extern int vmix_restart_audiodev(int masterdev);
 extern int vmix_create_client(void *vmix_mixer);
 extern void vmix_change_devnames(void *vmix_mixer, const char *name);
 extern int vmix_set_master_rate(int masterdev, int rate);

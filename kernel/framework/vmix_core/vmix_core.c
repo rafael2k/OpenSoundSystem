@@ -861,6 +861,47 @@ vmix_reset (int dev)
   vmix_halt_output (dev);
 }
 
+/*
+ * Opening and closing the master device(s) may sleep so it can't be done while
+ * holding mixer->mutex. Serialize it with a flag. Otherwise an application
+ * opening the first client while another one is closing the last client gets a
+ * device that is being stopped, or the master device gets closed twice.
+ */
+static void
+lock_engines (vmix_mixer_t * mixer)
+{
+  oss_native_word flags;
+
+  while (1)
+    {
+      MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
+      if (!mixer->engines_busy)
+	{
+	  mixer->engines_busy = 1;
+	  MUTEX_EXIT_IRQRESTORE (mixer->mutex, flags);
+	  return;
+	}
+      MUTEX_EXIT_IRQRESTORE (mixer->mutex, flags);
+
+      /* Not oss_sleep() because it returns immediately if a signal is pending */
+#ifdef linux
+      oss_msleep (1);
+#else
+      oss_udelay (1000);
+#endif
+    }
+}
+
+static void
+unlock_engines (vmix_mixer_t * mixer)
+{
+  oss_native_word flags;
+
+  MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
+  mixer->engines_busy = 0;
+  MUTEX_EXIT_IRQRESTORE (mixer->mutex, flags);
+}
+
 static int
 start_engines (vmix_mixer_t * mixer)
 {
@@ -1016,11 +1057,21 @@ vmix_open (int dev, int mode, int open_flags)
   vmix_portc_t *portc = audio_engines[dev]->portc;
   vmix_mixer_t *mixer = portc->mixer;
   oss_native_word flags;
-  int start = 0;
+  int start = 0, err = 0;
 
   if (mode & portc->disabled_modes)
-    return OSS_EACCES;
+    {
+      portc->open_pending = 0;	/* Was set to 1 by vmix_create_client */
+      return OSS_EACCES;
+    }
 
+  if (!audio_engines[mixer->masterdev]->enabled)	/* Unplugged */
+    {
+      portc->open_pending = 0;
+      return OSS_ENXIO;
+    }
+
+  lock_engines (mixer);
   MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
 
   portc->open_pending = 0;	/* Was set to 1 by vmix_create_client */
@@ -1028,6 +1079,7 @@ vmix_open (int dev, int mode, int open_flags)
   if (portc->open_mode != 0)
     {
       MUTEX_EXIT_IRQRESTORE (mixer->mutex, flags);
+      unlock_engines (mixer);
       return OSS_EBUSY;
     }
 
@@ -1085,8 +1137,6 @@ vmix_open (int dev, int mode, int open_flags)
 
   if (start)
     {
-      int err;
-
       if ((err = start_engines (mixer)) < 0)
 	{
 	  MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
@@ -1094,11 +1144,13 @@ vmix_open (int dev, int mode, int open_flags)
 	  mixer->open_inputs=0;
 	  portc->open_mode = 0;
 	  MUTEX_EXIT_IRQRESTORE (mixer->mutex, flags);
-	  return err;
 	}
+      else
+	err = 0;
     }
 
-  return 0;
+  unlock_engines (mixer);
+  return err;
 }
 
 /*ARGSUSED*/
@@ -1110,6 +1162,7 @@ vmix_close (int dev, int mode)
   oss_native_word flags;
   int stop = 0;
 
+  lock_engines (mixer);
   MUTEX_ENTER_IRQDISABLE (mixer->mutex, flags);
   if (mixer->open_devices-- == 1)
     stop = 1;
@@ -1128,6 +1181,7 @@ vmix_close (int dev, int mode)
       stop_engines (mixer);
     }
 
+  unlock_engines (mixer);
 }
 
 /*ARGSUSED*/
@@ -2209,6 +2263,45 @@ vmix_detach_audiodev(int masterdev)
 }
 
 int
+vmix_restart_audiodev(int masterdev)
+{
+/*
+ * Purpose: Restart the physical device(s) of a vmix instance.
+ *
+ * Drivers of hotpluggable devices call this after the device has been plugged
+ * back. The applications that still have the vmix devices open will continue
+ * playing/recording. Does nothing if there are no such applications.
+ *
+ * Paramaters:
+ *
+ * masterdev:		The audio engine number of the master device (same as in vmix_attach_audiodev).
+ */
+
+	vmix_mixer_t *mixer;
+	int err = 0;
+
+	if (masterdev<0 || masterdev>=num_audio_engines)
+	   return OSS_ENXIO;
+
+	mixer = audio_engines[masterdev]->vmix_mixer;
+
+	if (mixer==NULL) /* Not attached */
+	   return 0;
+
+	lock_engines (mixer);
+	if (mixer->open_devices > 0)
+	   {
+	      stop_engines (mixer);
+	      if ((err = start_engines (mixer)) < 0)
+		 cmn_err (CE_WARN, "Vmix instance %d: Restart failed (error %d)\n",
+			  mixer->instance_num + 1, err);
+	   }
+	unlock_engines (mixer);
+
+	return err;
+}
+
+int
 vmix_set_master_rate(int masterdev, int rate)
 {
 /*
@@ -2276,6 +2369,14 @@ vmix_create_client(void *mixer_)
 	  portc = mixer->client_portc[i];
 
 	  if (portc->open_mode != 0 || portc->open_pending)
+	     continue;
+
+	  /*
+	   * The audio core may still be closing the engine. Opening it would
+	   * fail before vmix_open() gets called and open_pending would never
+	   * be cleared.
+	   */
+	  if (audio_engines[portc->audio_dev]->open_mode != 0)
 	     continue;
 
 	  portc->open_pending = 1;

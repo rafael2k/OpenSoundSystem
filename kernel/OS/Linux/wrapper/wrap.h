@@ -35,6 +35,7 @@ extern int oss_strcmp (const char *s1, const char *s2);
 extern size_t oss_strlen (const char *s);
 extern char *oss_strncpy (char *s1, const char *s2, size_t l);
 extern void oss_udelay (unsigned long d);
+extern void oss_msleep (int ms);
 
 typedef struct _oss_mutex_t *oss_mutex_t;
 typedef struct _poll_table_handle oss_poll_table_handle_t;
