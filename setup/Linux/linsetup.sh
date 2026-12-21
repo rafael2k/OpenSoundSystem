@@ -31,7 +31,9 @@ export USE_REGPARM=1
 
 echo Setting up full REGPARM compiling environment
 
-echo "SUBDIRS+=noregparm" > .makefile
+# srcconf needs the include file, but setupdir runs make dep before
+# the second build tree exists.
+touch .makefile
 sh $SRCDIR/setup/setupdir.sh
 
 # Setup for NOREGPARM
@@ -45,6 +47,7 @@ echo > .nocopy
 echo Setting up kernel-only NOREGPARM compiling environment
 (cd noregparm;sh $SRCDIR/setup/setupdir.sh -K)
 rm -f .nocopy
+echo "SUBDIRS+=noregparm" > .makefile
 
 # Make sure both versions share the same timestamp.h file.
 cp -f kernel/framework/include/timestamp.h noregparm/kernel/framework/include/timestamp.h
