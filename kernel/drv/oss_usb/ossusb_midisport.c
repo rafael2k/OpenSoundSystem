@@ -133,7 +133,7 @@ load_firmware (midisport_devc * devc, const struct setup_request *setup,
 				     (void *) setup->pData,	/* Data */
 				     setup->wLength,	/* Len */
 				     OSS_HZ);
-      if (err < 0)
+      if (err != setup->wLength)
 	{
 	  cmn_err (CE_WARN, "%s: Firmware download failed (%d)\n", name, err);
 	  return;

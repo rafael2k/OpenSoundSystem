@@ -96,7 +96,9 @@ write_control_value (ossusb_devc * devc, udi_endpoint_handle_t * endpoint,
 				 buf,	// buffer
 				 l,	// buflen
 				 OSS_HZ);
-  return len;			/* < 0 is a USB error, reported by the caller */
+  if (len >= 0 && len != l)
+    return OSS_EIO;
+  return len;
 }
 
 /*

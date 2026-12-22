@@ -186,7 +186,7 @@ read_feature_value (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				     buf,	// buffer
 				     l,	// buflen
 				     OSS_HZ * 2);
-      if (len < 0)
+      if (len != l)
 	return 0;
 
       value =
@@ -206,7 +206,7 @@ read_feature_value (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				 buf,	// buffer
 				 l,	// buflen
 				 OSS_HZ * 2);
-  if (len < 0)
+  if (len != l)
     {
       // cmn_err(CE_CONT, "feature (%s/%d) read error %d\n", c->unit->name, c->index, len);
       *v = 0;
@@ -225,10 +225,9 @@ read_feature_value (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				       buf,	// buffer
 				       l,	// buflen
 				       OSS_HZ * 2);
-	if (len < 0)
-	  value |= (value & 0xff) << 8;
-	else
-	  value |= (decode_vol (c, buf, len)) << 8;
+	if (len != l)
+	  return 0;
+	value |= decode_vol (c, buf, len) << 8;
       }
 
   *v = value;
@@ -268,10 +267,10 @@ write_feature_value (ossusb_devc * devc, usb_control_t * c, int value)
 				 buf,	// buffer
 				 l,	// buflen
 				 OSS_HZ * 2);
-  if (len < 0)
+  if (len != l)
     {
       cmn_err (CE_CONT, "feature write error %d\n", len);
-      return len;
+      return len < 0 ? len : OSS_EIO;
     }
 
   if (nch == 2)			/* Write the right channel */
@@ -286,10 +285,10 @@ write_feature_value (ossusb_devc * devc, usb_control_t * c, int value)
 				     buf,	// buffer
 				     l,	// buflen
 				     OSS_HZ * 2);
-      if (len < 0)
+      if (len != l)
 	{
 	  cmn_err (CE_CONT, "feature write error %d\n", len);
-	  return len;
+	  return len < 0 ? len : OSS_EIO;
 	}
     }
   else
@@ -314,7 +313,7 @@ read_mixer_value (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				     buf,	// buffer
 				     2,	// buflen
 				     OSS_HZ * 2);
-      if (len < 0)
+      if (len != 2)
 	return 0;
 
       *v = (signed char) buf[1];
@@ -328,7 +327,7 @@ read_mixer_value (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				 buf,	// buffer
 				 2,	// buflen
 				 OSS_HZ * 2);
-  if (len < 0)
+  if (len != 2)
     {
       cmn_err (CE_CONT, "mixer read error %d\n", len);
       return 0;
@@ -357,7 +356,7 @@ write_mixer_value (ossusb_devc * devc, usb_control_t * c, int value)
 				 buf,	// buffer
 				 2,	// buflen
 				 OSS_HZ * 2);
-  if (len < 0)
+  if (len != 2)
     {
       cmn_err (CE_CONT, "mixer write error %d\n", len);
       return OSS_EIO;
@@ -392,7 +391,7 @@ read_unit (ossusb_devc * devc, usb_control_t * c, int rq, int *v)
 				     buf,	// buffer
 				     1,	// buflen
 				     OSS_HZ * 2);
-      if (err < 0)
+      if (err != 1)
 	{
 	  cmn_err (CE_CONT, "USB mixer unit read error %d\n", err);
 	  return 0;
@@ -439,7 +438,7 @@ write_current_value (ossusb_devc * devc, usb_control_t * c, int value)
 				     buf,	// buffer
 				     1,	// buflen
 				     OSS_HZ * 2);
-      if (err < 0)
+      if (err != 1)
 	{
 	  cmn_err (CE_CONT, "Selector write error %d\n", err);
 	  return OSS_EIO;
