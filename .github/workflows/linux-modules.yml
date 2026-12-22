@@ -1,0 +1,21 @@
+name: Linux modules
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cdbs debhelper gawk git ca-certificates linux-headers-amd64 python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test driver control paths
+        run: python3 tests/driver-controls.py
+      - name: Build and verify DKMS modules
+        run: tests/build-linux-modules.sh /usr/src/linux-headers-*-amd64
