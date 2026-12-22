@@ -1,3 +1,14 @@
+oss4 (4.2-build2020-16) unstable; urgency=medium
+
+  * oss_hdaudio: limit i915 probing to Intel controllers sharing display
+    power and release resources after failed attachment.
+  * oss_usb: reject incomplete control transfers.
+  * Linux: prepare the noregparm build tree before scanning its dependencies.
+  * oss4-dkms: leave loaded drivers running during upgrades so applications
+    using audio are not terminated.
+
+ -- Rafael Diniz <rafael@riseup.net>  Tue, 22 Dec 2026 00:58:36 +0000
+
 oss4 (4.2-build2020-15) unstable; urgency=medium
 
   * oss_usb: restore the volume, mute and other mixer settings after a
