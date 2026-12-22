@@ -2190,8 +2190,8 @@ static int hda_i915_defer_count;
 static int
 hda_i915_should_defer (void)
 {
-  if (hda_i915_acomp.base.ops != NULL)
-    return 0;			/* Already bound -- nothing to wait for */
+  if (!hda_i915_master_added || hda_i915_acomp.base.ops != NULL)
+    return 0;
 
   if (hda_i915_defer_count >= HDA_I915_MAX_DEFERS)
     return 0;			/* Given it a fair chance; move on */
@@ -2205,8 +2205,11 @@ hda_i915_power_up (void)
 {
   if (hda_i915_acomp.base.ops != NULL &&
       hda_i915_acomp.base.ops->get_power != NULL)
-    hda_i915_power_ref =
-      hda_i915_acomp.base.ops->get_power (hda_i915_acomp.base.dev);
+    {
+      hda_i915_power_ref =
+        hda_i915_acomp.base.ops->get_power (hda_i915_acomp.base.dev);
+      oss_udelay (200000); /* Let the power well settle. */
+    }
 }
 
 static void
@@ -2280,39 +2283,30 @@ hda_i915_should_defer (void)
 #define EPROBE_DEFER 517
 #endif
 
-int
-oss_hdaudio_attach (oss_device_t * osdev)
+static void
+hda_stop_controller (hda_devc_t * devc)
+{
+  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTSTS, 0xc0000000);	/* ack pending ints */
+
+  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTCTL, 0);	/* Intr disable */
+  PCI_WRITEL (devc->osdev, devc->azbar + HDA_STATESTS, 0x7);	/* Intr disable */
+  PCI_WRITEL (devc->osdev, devc->azbar + HDA_RIRBSTS, 0x5);	/* Intr disable */
+  PCI_WRITEB (devc->osdev, devc->azbar + HDA_RIRBCTL, 0);	/* Stop */
+  PCI_WRITEB (devc->osdev, devc->azbar + HDA_CORBCTL, 0);	/* Stop */
+}
+
+static int already_attached;
+
+static int
+hda_attach_controller (oss_device_t * osdev, unsigned short vendor,
+                       unsigned short device)
 {
   unsigned char pci_irq_line, pci_revision, btmp;
-  unsigned short pci_command, vendor, device, wtmp;
+  unsigned short pci_command, wtmp;
   unsigned short subvendor, subdevice;
   hda_devc_t *devc;
-  static int already_attached = 0;
   int err;
-  unsigned short devctl;	
-	
-  DDB (cmn_err (CE_CONT, "oss_hdaudio_attach entered\n"));
-
-  if (already_attached)
-    {
-      cmn_err (CE_WARN, "oss_hdaudio_attach: Already attached\n");
-      return 0;
-    }
-
-  /* Nothing allocated yet -- bail out cheaply and let the driver core
-   * retry us later if the i915 power well isn't bound yet. See the
-   * big comment above hda_i915_should_defer(). */
-  hda_i915_init (osdev);
-  if (hda_i915_should_defer ())
-    {
-      hda_i915_exit (osdev);
-      return -EPROBE_DEFER;
-    }
-
-  already_attached = 1;
-
-  pci_read_config_word (osdev, PCI_VENDOR_ID, &vendor);
-  pci_read_config_word (osdev, PCI_DEVICE_ID, &device);
+  unsigned short devctl;
 
   pci_read_config_byte (osdev, PCI_REVISION_ID, &pci_revision);
   pci_read_config_word (osdev, PCI_COMMAND, &pci_command);
@@ -2331,6 +2325,8 @@ oss_hdaudio_attach (oss_device_t * osdev)
   devc->first_dev = -1;
 
   osdev->hw_info = PMALLOC (osdev, HWINFO_SIZE);	/* Text buffer for additional device info */
+  if (osdev->hw_info == NULL)
+    return 0;
   memset (osdev->hw_info, 0, HWINFO_SIZE);
 
   devc->vendor_id = (vendor << 16) | device;
@@ -2451,16 +2447,18 @@ oss_hdaudio_attach (oss_device_t * osdev)
 
   devc->membar_addr &= ~7;
 
-  /* get virtual address */
-  devc->azbar =
-    (void *) MAP_PCI_MEM (devc->osdev, 0, devc->membar_addr, 16 * 1024);
-
   /*verify interrupt*/
   if (pci_irq_line == 0)
     {
       cmn_err (CE_WARN, "IRQ not assigned by BIOS.\n");
       return 0;
     }
+
+  /* get virtual address */
+  devc->azbar =
+    (void *) MAP_PCI_MEM (devc->osdev, 0, devc->membar_addr, 16 * 1024);
+  if (devc->azbar == NULL)
+    return 0;
 
   devc->irq = pci_irq_line;
    
@@ -2489,7 +2487,6 @@ oss_hdaudio_attach (oss_device_t * osdev)
 	}
 
       oss_unregister_device (devc->osdev);
-      already_attached = 0;
       return 0;
     }
 
@@ -2503,7 +2500,6 @@ oss_hdaudio_attach (oss_device_t * osdev)
      }
 
   hda_i915_power_up ();
-  oss_udelay (200000);		/* Let the power well actually settle */
 
   err = init_HDA (devc);
   if (err == 0)
@@ -2512,10 +2508,11 @@ oss_hdaudio_attach (oss_device_t * osdev)
 
       cmn_err (CE_NOTE, "oss_hdaudio: init_HDA failed, cleaning up\n");
 
-      hda_i915_power_down ();
-      hda_i915_exit (osdev);
-
+      hda_stop_controller (devc);
       oss_unregister_interrupts (devc->osdev);
+      MUTEX_CLEANUP (devc->mutex);
+      MUTEX_CLEANUP (devc->low_mutex);
+      hda_i915_power_down ();
 
       if (devc->corb != NULL)
 	CONTIG_FREE (devc->osdev, devc->corb, 4096, devc->corb_dma_handle);
@@ -2549,9 +2546,84 @@ oss_hdaudio_attach (oss_device_t * osdev)
 	}
 
       oss_unregister_device (devc->osdev);
-      already_attached = 0;
     }
   return err;
+}
+
+/* Only Intel display audio and controllers with a shared display power
+ * well should wait for a graphics component. */
+static int
+hda_uses_i915 (unsigned short vendor, unsigned short device)
+{
+  if (vendor != INTEL_VENDOR_ID)
+    return 0;
+
+  switch (device)
+    {
+    case INTEL_DEVICE_HSW:
+    case INTEL_DEVICE_BDW:
+    case INTEL_DEVICE_BYT:
+    case INTEL_DEVICE_BSW:
+    case INTEL_DEVICE_SKL_LP:
+    case INTEL_DEVICE_SPT_LP:
+    case INTEL_DEVICE_CNL_LP:
+    case INTEL_DEVICE_SKL:
+    case INTEL_DEVICE_KBL:
+    case INTEL_DEVICE_KBL_H:
+    case INTEL_DEVICE_CNL_H:
+    case INTEL_DEVICE_CML_S:
+    case INTEL_DEVICE_CML_LP:
+    case INTEL_DEVICE_CML_H:
+    case INTEL_DEVICE_ICL_LP:
+    case INTEL_DEVICE_ICL_N:
+    case INTEL_DEVICE_ICL_H:
+    case INTEL_DEVICE_TGL_LP:
+    case INTEL_DEVICE_TGL_H:
+    case INTEL_DEVICE_ADL_P:
+    case INTEL_DEVICE_ADL_PX:
+    case INTEL_DEVICE_ADL_M:
+    case INTEL_DEVICE_ADL_N:
+    case INTEL_DEVICE_ADL_S:
+    case INTEL_DEVICE_RPL_S:
+    case INTEL_DEVICE_APL:
+    case INTEL_DEVICE_GML:
+      return 1;
+    default:
+      return 0;
+    }
+}
+
+int
+oss_hdaudio_attach (oss_device_t * osdev)
+{
+  unsigned short vendor = 0, device = 0;
+
+  if (already_attached)
+    {
+      cmn_err (CE_WARN, "oss_hdaudio_attach: Already attached\n");
+      return 0;
+    }
+
+  pci_read_config_word (osdev, PCI_VENDOR_ID, &vendor);
+  pci_read_config_word (osdev, PCI_DEVICE_ID, &device);
+  if (hda_uses_i915 (vendor, device))
+    {
+      hda_i915_init (osdev);
+      if (hda_i915_should_defer ())
+        {
+          hda_i915_exit (osdev);
+          return -EPROBE_DEFER;
+        }
+    }
+
+  already_attached = 1;
+  if (!hda_attach_controller (osdev, vendor, device))
+    {
+      hda_i915_exit (osdev);
+      already_attached = 0;
+      return 0;
+    }
+  return 1;
 }
 
 int
@@ -2563,14 +2635,7 @@ oss_hdaudio_detach (oss_device_t * osdev)
   if (oss_disable_device (osdev) < 0)
     return 0;
 
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTSTS, 0xc0000000);	/* ack pending ints */
-
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTCTL, 0);	/* Intr disable */
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_STATESTS, 0x7);	/* Intr disable */
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_RIRBSTS, 0x5);	/* Intr disable */
-  PCI_WRITEB (devc->osdev, devc->azbar + HDA_RIRBCTL, 0);	/* Stop */
-  PCI_WRITEB (devc->osdev, devc->azbar + HDA_CORBCTL, 0);	/* Stop */
-
+  hda_stop_controller (devc);
   oss_unregister_interrupts (devc->osdev);
 
   MUTEX_CLEANUP (devc->mutex);
@@ -2612,6 +2677,7 @@ oss_hdaudio_detach (oss_device_t * osdev)
   hda_i915_exit (osdev);
 
   oss_unregister_device (devc->osdev);
+  already_attached = 0;
   return 1;
 }
 
@@ -2673,17 +2739,7 @@ oss_hdaudio_suspend (oss_device_t * osdev)
   for (i = 0; i < devc->num_inputs; i++)
     hda_engine_suspend_one (devc, &devc->input_portc[i], PCM_ENABLE_INPUT);
 
-  /* Quiesce the controller so it doesn't churn out interrupts or DMA
-   * while power goes away. Mirrors the same lines in
-   * oss_hdaudio_detach(), minus everything that frees memory or
-   * unregisters something -- resume picks the very same devc/engine/
-   * mixer/DMA-buffer structures back up in place. */
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTSTS, 0xc0000000);	/* ack pending ints */
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_INTCTL, 0);	/* Intr disable */
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_STATESTS, 0x7);
-  PCI_WRITEL (devc->osdev, devc->azbar + HDA_RIRBSTS, 0x5);
-  PCI_WRITEB (devc->osdev, devc->azbar + HDA_RIRBCTL, 0);	/* Stop */
-  PCI_WRITEB (devc->osdev, devc->azbar + HDA_CORBCTL, 0);	/* Stop */
+  hda_stop_controller (devc);
 
   /* Give up the shared display/audio power well -- see the big
    * comment above hda_i915_init(). Re-requested in oss_hdaudio_resume()
@@ -2759,7 +2815,6 @@ oss_hdaudio_resume (oss_device_t * osdev)
    * this hardware hard enough to need a physical power cycle, not just
    * fail to probe like it does at plain attach time. */
   hda_i915_power_up ();
-  oss_udelay (200000);		/* Let the power well actually settle */
 
   /* Bus mastering/memory decode: pci_restore_state() (run by the PCI
    * core before calling us) should already have brought this back,
