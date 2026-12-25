@@ -69,7 +69,7 @@ pactl load-module module-oss device=/dev/oss/usb03f003c0-5/pcmin0 \
 
 Check volume and mute before returning the stream to the headset. On this
 setup PulseAudio's OSS modules shared the default mixer, so changing a level
-could also affect HDA. Use `ossinfo -m` and `ossmix -d N` to identify the
+could also affect HDA. Use `ossinfo -x` and `ossmix -d N` to identify the
 actual hardware controls. Recheck the Firefox stream ID if playback restarted.
 
 ```sh
