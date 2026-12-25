@@ -43,6 +43,7 @@ struct udi_usb_devc
 
   oss_device_t *osdev;
   char devpath_buf[32];
+  int group, busnum;
   struct mutex lock;		/* enabled vs. usb_set_interface() */
 };
 
@@ -147,34 +148,70 @@ udi_release_usbdevs (void)
     udi_put_usbdev (&usb_devc_list[i]);
 }
 
-/*
- * Find the slot of an interface that has been seen earlier in the same USB
- * port and unplugged since then. Suspend/resume looks like this too because
- * usbcore rebinds drivers that have no suspend methods.
- */
-static udi_usb_devc *
-udi_find_unplugged (struct usb_device *dev, struct usb_interface *iface)
+/* All interfaces of one device share the index of its first slot. Keep
+ * that key stable for find_devc() even if the physical path changes.
+ * usb_get_dev() keeps the old device and its serial alive until reuse. */
+static int
+udi_device_group (struct usb_device *dev)
 {
-  int i;
+  int i, j, candidate = -1, matches = 0;
+
+  for (i = 0; i < ndevs; i++)
+    if (usb_devc_list[i].enabled && usb_devc_list[i].usb_dev == dev)
+      return usb_devc_list[i].group;
 
   for (i = 0; i < ndevs; i++)
     {
-      udi_usb_devc *devc = &usb_devc_list[i];
+      udi_usb_devc *first = &usb_devc_list[i];
+      struct usb_device *old = first->usb_dev;
+      int same_port, has_serial;
 
-      if (!devc->enabled &&
-	  devc->vendor == dev->descriptor.idVendor &&
-	  devc->product == dev->descriptor.idProduct &&
-	  devc->iface_number ==
-	  iface->altsetting[0].desc.bInterfaceNumber &&
-	  strcmp (devc->devpath_buf, dev->devpath) == 0)
-	return devc;
+      if (first->group != i || first->vendor != dev->descriptor.idVendor ||
+          first->product != dev->descriptor.idProduct)
+        continue;
+
+      same_port = first->busnum == dev->bus->busnum &&
+                  strcmp (old->devpath, dev->devpath) == 0;
+      has_serial = dev->serial && dev->serial[0];
+      if (has_serial)
+        {
+          if (!old->serial || strcmp (old->serial, dev->serial) != 0)
+            continue;
+          matches++;
+        }
+      else if (!same_port || (old->serial && old->serial[0]))
+        continue;
+
+      /* Never take an interface from a second, still attached headset. */
+      for (j = i; j < ndevs; j++)
+        if (usb_devc_list[j].group == i && usb_devc_list[j].enabled)
+          break;
+      if (j != ndevs)
+        continue;
+      if (same_port)
+        return i;
+      candidate = i;
     }
 
-  return NULL;
+  /* Some devices ship with identical serial numbers. In that case only
+   * an exact port match above can disambiguate their saved settings. */
+  return matches == 1 && candidate >= 0 ? candidate : ndevs;
 }
 
 static int
-udi_attach_usbdev (udi_usb_devc * devc,
+udi_interface_slot (int group, int number)
+{
+  int i;
+
+  for (i = group; i < ndevs; i++)
+    if (usb_devc_list[i].group == group &&
+        usb_devc_list[i].iface_number == number && !usb_devc_list[i].enabled)
+      return i;
+  return ndevs;
+}
+
+static int
+udi_attach_usbdev (udi_usb_devc * devc, int group,
 		   struct usb_device *dev,
 		   oss_device_t * osdev,
 		   struct usb_interface *iface,
@@ -222,7 +259,9 @@ udi_attach_usbdev (udi_usb_devc * devc,
   devc->iface_number = iface->altsetting[0].desc.bInterfaceNumber;
   devc->iface = iface;
   devc->dev_name = udi_usb_dev->name;
-  strncpy (devc->devpath_buf, dev->devpath, sizeof (devc->devpath_buf) - 1);
+  devc->group = group;
+  devc->busnum = dev->bus->busnum;
+  snprintf (devc->devpath_buf, sizeof (devc->devpath_buf), "usb%d", group);
   devc->devpath = devc->devpath_buf;
   devc->num_altsettings = iface->num_altsetting;
   devc->altsetting = iface->altsetting;
@@ -267,7 +306,7 @@ static char *prev_devices[MAX_DEVC] = { NULL };
 static int nprev_devices = 0;
 
 static int
-udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
+udi_probe_interface (struct usb_interface *iface, const struct usb_device_id *id)
 {
   int i;
   static int ncalls = 0;
@@ -280,7 +319,11 @@ udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
 
   struct usb_device *dev = interface_to_usbdev (iface);
 
-  if ((slot = udi_find_unplugged (dev, iface)) != NULL)
+  int group = udi_device_group (dev);
+  int index = udi_interface_slot (group, iface->altsetting[0].desc.bInterfaceNumber);
+
+  slot = index == ndevs ? NULL : &usb_devc_list[index];
+  if (slot != NULL)
     {
       /* Replugged. Use the same osdev so that the device names don't change */
       osdev = slot->osdev;
@@ -334,7 +377,7 @@ known_osdev:
 	{
 	  int ret;
 	  const udi_usb_devinfo *d = &known_devices[i];
-	  ret = udi_attach_usbdev (slot, dev, osdev, iface, id, d);
+	  ret = udi_attach_usbdev (slot, group, dev, osdev, iface, id, d);
 	  return ret;
 	}
       else
@@ -345,11 +388,26 @@ known_osdev:
   {
     int ret;
     const udi_usb_devinfo *d = &known_devices[i];
-    ret = udi_attach_usbdev (slot, dev, osdev, iface, id, d);
+    ret = udi_attach_usbdev (slot, group, dev, osdev, iface, id, d);
     return ret;
   }
 
   return -ENODEV;
+}
+
+/* Different USB devices may probe concurrently. Serialize group selection
+ * with slot allocation and replacement of the retained usb_device. */
+static DEFINE_MUTEX (udi_probe_lock);
+
+static int
+udi_usb_probe (struct usb_interface *iface, const struct usb_device_id *id)
+{
+  int ret;
+
+  mutex_lock (&udi_probe_lock);
+  ret = udi_probe_interface (iface, id);
+  mutex_unlock (&udi_probe_lock);
+  return ret;
 }
 
 static void
@@ -373,9 +431,11 @@ udi_usb_disconnect (struct usb_interface *iface)
    * usbcore removes the interfaces after this. Wait until an open or close
    * that is just switching the altsetting is ready.
    */
+  mutex_lock (&udi_probe_lock);
   mutex_lock (&devc->lock);
   devc->enabled = 0;
   mutex_unlock (&devc->lock);
+  mutex_unlock (&udi_probe_lock);
 }
 
 static struct usb_driver oss_usb = {

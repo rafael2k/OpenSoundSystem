@@ -113,3 +113,71 @@ int main(void) {
     }
 }
 """)
+
+wrapper = Path("setup/Linux/oss/build/usb_wrapper.inc").read_text()
+check("usb-replug", r"""
+#include <string.h>
+struct bus { int busnum; };
+struct usb_device {
+    struct bus *bus;
+    const char *devpath, *serial;
+    struct { int idVendor, idProduct; } descriptor;
+};
+typedef struct {
+    int enabled, group, vendor, product, iface_number, busnum;
+    struct usb_device *usb_dev;
+} udi_usb_devc;
+static udi_usb_devc usb_devc_list[16];
+static int ndevs;
+""" + functions(wrapper, "udi_device_group udi_interface_slot") + r"""
+static int attach(struct usb_device *dev, int number) {
+    int group = udi_device_group(dev);
+    int slot = udi_interface_slot(group, number);
+    if (slot == ndevs)
+        ndevs++;
+    usb_devc_list[slot] = (udi_usb_devc){
+        1, group, dev->descriptor.idVendor, dev->descriptor.idProduct,
+        number, dev->bus->busnum, dev
+    };
+    return slot;
+}
+int main(void) {
+    struct bus a = {1}, b = {2};
+    struct usb_device original = {&a, "5", "headset", {0x03f0, 0x03c0}};
+    struct usb_device moved = {&b, "2.1", "headset", {0x03f0, 0x03c0}};
+    struct usb_device other = {&a, "5", "different", {0x03f0, 0x03c0}};
+    for (int i = 0; i < 3; i++)
+        assert(attach(&original, i) == i);
+    usb_devc_list[0].enabled = 0;
+    assert(udi_device_group(&moved) == ndevs); /* still in use */
+    usb_devc_list[1].enabled = usb_devc_list[2].enabled = 0;
+    assert(udi_device_group(&other) == ndevs);
+    moved.descriptor.idProduct++;
+    assert(udi_device_group(&moved) == ndevs);
+    moved.descriptor.idProduct--;
+    assert(attach(&moved, 0) == 0);
+    assert(attach(&moved, 2) == 2);
+    assert(attach(&moved, 1) == 1);
+    assert(ndevs == 3);
+
+    /* A second device with a duplicate serial gets its own slots. */
+    assert(attach(&original, 0) == 3);
+    for (int i = 0; i < ndevs; i++)
+        usb_devc_list[i].enabled = 0;
+    other.serial = "headset";
+    assert(udi_device_group(&other) == 3);
+    other.devpath = "4";
+    assert(udi_device_group(&other) == ndevs);
+
+    /* A port path alone is ambiguous across USB buses. */
+    ndevs = 0;
+    original.serial = NULL;
+    assert(attach(&original, 0) == 0);
+    usb_devc_list[0].enabled = 0;
+    moved.serial = "";
+    moved.devpath = original.devpath;
+    assert(udi_device_group(&moved) == ndevs);
+    moved.bus = &a;
+    assert(attach(&moved, 0) == 0);
+}
+""")
