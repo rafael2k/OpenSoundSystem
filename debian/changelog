@@ -1,3 +1,12 @@
+oss4 (4.2-build2020-17) unstable; urgency=medium
+
+  * oss_usb: reuse Linux audio interface slots across USB port changes for
+    devices with a unique serial number. Distinguish identical port paths
+    on different USB buses when no serial is available.
+  * Document how to diagnose and recover stale PulseAudio OSS routes.
+
+ -- Rafael Diniz <rafael@riseup.net>  Fri, 25 Dec 2026 02:24:45 +0000
+
 oss4 (4.2-build2020-16) unstable; urgency=medium
 
   * oss_hdaudio: limit i915 probing to Intel controllers sharing display

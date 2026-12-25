@@ -41,10 +41,21 @@ that use their own private protocol (including some Yamaha and Midiman models).
   (ossinfo -a -v3) to find out the devices supported by the currently selected
   alternative settings and the capabilities of them.
 
-KNOWN BUGS
-  Under Linux it is necessary to run the ossdetect -d and ossdevlinks commands
-  after an USB device has been hot-plugged. Alternatively you can execute
-  soundoff and soundon to reload OSS.
+LINUX HOTPLUG
+  While oss_usb remains loaded, a USB audio device with a unique serial
+  number can reuse its mixer and PCM device names after a port change.
+  Devices without serial numbers must return to the same bus and port.
+  When several devices share a serial number, use their original ports.
+
+  The Debian oss4-base udev rule creates device nodes and links on bind.
+  On systems without the rule, run ossdetect -d and ossdevlinks as root
+  if the nodes are missing.
+
+  If PulseAudio playback stalls after reconnecting a headset, compare
+  the active paths from ossinfo -a with the device arguments shown by
+  pactl list short modules. Parenthesized OSS devices are disabled.
+  Reload the affected module-oss instances with the active playback
+  and capture paths. Device numbers can change after a driver reload.
 
 OPTIONS
 None
