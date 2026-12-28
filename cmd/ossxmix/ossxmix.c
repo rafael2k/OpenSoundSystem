@@ -7,10 +7,9 @@
  * used in GUI type of programs See the "{!link mixer}" section of the
  * OSS Developer's manual for more info.
  *
- * This program is fully dynamic as required by the mixer interface. It doesn't
- * contain anything that is specific to certain device. All the mixer structure
- * information is loaded in the beginning of the program by using the
- * {!nlink SNDCTL_MIX_EXTINFO} ioctl (and the related calls).
+ * The mixer tree is loaded at startup using {!nlink SNDCTL_MIX_EXTINFO}.
+ * GTK 2.16 and later can group known controls by function. Other trees
+ * keep the layout provided by the driver.
  *
  * Note that this program was written before the final mixer API
  * was ready. For this reason handling of some special situations is missing
@@ -65,6 +64,9 @@
 
 #ifndef GTK1_ONLY
 #include <gtk/gtkversion.h>
+#if GTK_CHECK_VERSION(2,16,0)
+#define SECTION_LAYOUT
+#endif
 #if GTK_CHECK_VERSION(2,10,0) && !defined(GDK_WINDOWING_DIRECTFB)
 #define STATUSICON
 #endif /* GTK_CHECK_VERSION(2,10,0) && !GDK_WINDOWING_DIRECTFB */
@@ -91,7 +93,9 @@ static oss_mixext * extrec[MAX_DEVS] = { NULL };
 static int global_fd = -1;		/* Global /dev/mixer fd for SNDCTL_SYSINFO/MIXERINFO/etc */
 static int local_fd[MAX_DEVS];		/* Mixer specific fd(s) for actual mixer access */
 static int dev = -1;
-static int show_all = 1;
+static int show_legacy = 1;
+/* Suppress callbacks while polling or mirroring a linked fader. */
+static int syncing = 0;
 static int fully_started = 0;
 static int load_all_devs = 1;
 static int background = 0;
@@ -111,6 +115,7 @@ static guint poll_tag_list[4] = { 0 };
 #define MIXER_POLL_INTERVAL	100
 #define MIXNUM_POLL_INTERVAL	5000
 static int mixer_num;
+static int page_devs[MAX_DEVS];
 
 #ifndef EIDRM
 #define EIDRM EFAULT
@@ -129,7 +134,7 @@ typedef struct ctlrec
   oss_mixext *mixext;
   GtkObject *left, *right;
   GtkWidget *gang, *frame;
-#define FRAME_NAME_LENGTH 8
+#define FRAME_NAME_LENGTH (OSS_LABEL_SIZE - 1)
   char frame_name[FRAME_NAME_LENGTH+1];
   int last_left, last_right;
   int full_scale;
@@ -305,7 +310,7 @@ showenum (oss_mixext * rec, int val)
   static char tmp[100];
   oss_mixer_enuminfo ei;
 
-  if (val > rec->maxvalue)
+  if (val < 0 || val > rec->maxvalue)
     {
       snprintf (tmp, sizeof(tmp), "%d(too large (%d)?)", val, rec->maxvalue);
       return tmp;
@@ -325,7 +330,7 @@ showenum (oss_mixext * rec, int val)
 	}
 
       p = ei.strings + ei.strindex[val];
-      strncpy (tmp, p, sizeof(tmp));
+      snprintf (tmp, sizeof(tmp), "%s", p);
       return tmp;
     }
 
@@ -464,7 +469,7 @@ set_value (oss_mixext * thisrec, int value)
 {
   oss_mixer_value val;
 
-  if (!(thisrec->flags & MIXF_WRITEABLE))
+  if (!fully_started || syncing || !(thisrec->flags & MIXF_WRITEABLE))
     return -1;
   val.dev = thisrec->dev;
   val.ctrl = thisrec->ctrl;
@@ -518,14 +523,34 @@ create_update (GtkWidget * frame, GtkObject * left, GtkObject * right,
 }
 
 static void
+set_channel_label (GtkWidget *frame, const char *name, int pcm)
+{
+  char text[FRAME_NAME_LENGTH + 24];
+
+#ifdef SECTION_LAYOUT
+  if (g_object_get_data (G_OBJECT (frame), "channel"))
+    {
+      if (*name)
+        snprintf (text, sizeof (text), "%.*s (PCM %d)", FRAME_NAME_LENGTH, name, pcm);
+      else
+        snprintf (text, sizeof (text), "PCM %d", pcm);
+    }
+  else
+#endif
+  if (*name)
+    snprintf (text, sizeof (text), "%.*s", FRAME_NAME_LENGTH, name);
+  else
+    snprintf (text, sizeof (text), "pcm%d", pcm);
+  gtk_frame_set_label (GTK_FRAME (frame), text);
+}
+
+static void
 manage_label (GtkWidget * frame, oss_mixext * thisrec)
 {
-  char new_label[FRAME_NAME_LENGTH+1], tmp[16];
+  char tmp[16];
 
   if (thisrec->id[0] != '@')
     return;
-
-  *new_label = 0;
 
   strncpy (tmp, &thisrec->id[1], sizeof(tmp));
   tmp[15] = '\0';
@@ -546,18 +571,13 @@ manage_label (GtkWidget * frame, oss_mixext * thisrec)
 	  return;
 	}
       create_update (frame, NULL, NULL, NULL, thisrec, WHAT_LABEL, dspnum);
-      if (*ainfo.label != 0)
-	{
-	  strncpy (new_label, ainfo.label, FRAME_NAME_LENGTH);
-	  new_label[FRAME_NAME_LENGTH] = 0;
-	}
+      set_channel_label (frame, ainfo.label, dspnum);
     }
-
-
-  if (*new_label != 0)
-    gtk_frame_set_label (GTK_FRAME (frame), new_label);
-
 }
+
+#ifdef SECTION_LAYOUT
+#include "layout.h"
+#endif
 
 static void
 Scrolled (GtkAdjustment * adjust, gpointer data)
@@ -567,6 +587,7 @@ Scrolled (GtkAdjustment * adjust, gpointer data)
   ctlrec_t *srec = (ctlrec_t *) data;
   int shift = 8;
 
+  if (syncing) return;
   val = srec->mixext->maxvalue - (int) adjust->value;
   origval = (int) adjust->value;
 
@@ -617,8 +638,10 @@ Scrolled (GtkAdjustment * adjust, gpointer data)
 
   if (gang_on)
     {
+      syncing = 1;
       gtk_adjustment_set_value (GTK_ADJUSTMENT (srec->left), origval);
       gtk_adjustment_set_value (GTK_ADJUSTMENT (srec->right), origval);
+      syncing = 0;
 
       val = val | (val << shift);
       set_value (srec->mixext, val);
@@ -639,7 +662,7 @@ gang_change (GtkToggleButton * but, gpointer data)
   int val, aval, lval, rval;
   int mask = 0xff, shift = 8;
 
-  if (!but->active)
+  if (syncing || !but->active)
     return;
 
   lval = srec->mixext->maxvalue - (int) GTK_ADJUSTMENT (srec->left)->value;
@@ -659,8 +682,10 @@ gang_change (GtkToggleButton * but, gpointer data)
   val = lval | (lval << shift);
   aval = srec->mixext->maxvalue - (val & mask);
 
+  syncing = 1;
   gtk_adjustment_set_value (GTK_ADJUSTMENT (srec->left), aval);
   gtk_adjustment_set_value (GTK_ADJUSTMENT (srec->right), aval);
+  syncing = 0;
   set_value (srec->mixext, val);
 }
 
@@ -672,6 +697,7 @@ change_enum (GtkToggleButton * but, gpointer data)
   int val;
   const char *entry;
 
+  if (syncing) return;
   entry = gtk_entry_get_text (GTK_ENTRY (srec->left));
   if (*entry == 0)		/* Empty - Why? */
     return;
@@ -688,6 +714,7 @@ change_on_off (GtkToggleButton * but, gpointer data)
   ctlrec_t *srec = (ctlrec_t *) data;
   int val;
 
+  if (syncing) return;
   val = but->active;
 
  /*
@@ -808,8 +835,8 @@ connect_onoff (oss_mixext * thisrec, GtkObject * entry)
 static GtkWidget *
 load_multiple_devs (void)
 {
-  int i, first_page = -1;
-  GtkWidget *notebook, *mixer_page, *label, *vbox, *hbox;
+  int i, pages = 0, selected = 0;
+  GtkWidget *notebook, *mixer_page, *label;
 
   if (ioctl (global_fd, SNDCTL_MIX_NRMIX, &mixer_num) == -1)
     {
@@ -828,34 +855,29 @@ load_multiple_devs (void)
       if (get_fd(i) == -1) continue;
       mixer_page = load_devinfo (i);
       if (mixer_page == NULL) continue;
-      if (first_page == -1) first_page = i;
-      vbox = gtk_vbox_new (FALSE, 0);
-      hbox = gtk_hbox_new (FALSE, 0);
-      gtk_box_pack_start (GTK_BOX (vbox), mixer_page, FALSE, TRUE, 0);
-      gtk_box_pack_end (GTK_BOX (vbox), hbox, TRUE, TRUE, 0);
-      gtk_widget_show (hbox);
-      gtk_widget_show (vbox);
+      /* A disconnected mixer can leave a gap in the device numbers. */
+      if (i == dev) selected = pages;
+      page_devs[pages++] = i;
       if (root[i] == NULL)
         {
           fprintf (stderr, "No device root node for mixer %d\n", i);
           exit (-1);
         }
       label = gtk_label_new (root[i]->name);
-      gtk_notebook_append_page (GTK_NOTEBOOK (notebook), vbox, label);
+      gtk_notebook_append_page (GTK_NOTEBOOK (notebook), mixer_page, label);
     }
 
-  if (root[dev] != NULL) first_page = dev;
-  else if (first_page != -1) dev = first_page;
-  else
+  if (pages == 0)
     {
       fprintf (stderr, "No mixers could be opened\n");
       exit (EXIT_FAILURE);
     }
 
+  dev = page_devs[selected];
 #ifndef GTK1_ONLY
-  gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), dev);
+  gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), selected);
 #else
-  gtk_notebook_set_page (GTK_NOTEBOOK (notebook), dev);
+  gtk_notebook_set_page (GTK_NOTEBOOK (notebook), selected);
 #endif /* !GTK1_ONLY */
   gtk_notebook_set_scrollable (GTK_NOTEBOOK (notebook), TRUE);
   gtk_signal_connect (GTK_OBJECT (notebook), "switch-page",
@@ -869,10 +891,8 @@ load_multiple_devs (void)
  * The load_devinfo() routine loads the mixer definitions and creates the
  * GUI structure based on it.
  *
- * In short the algorithm is to create GTK vbox or hbox widgets for
- * each group. A vbox is created for the root group. Then the orientation is
- * changed in each level of sub-groups. However there are some exceptions to
- * this rule (will be described in the documentation.
+ * Read the entire tree before choosing a layout. The classic layout
+ * alternates box orientations at each level of the driver's groups.
  *
  * The individual controls are just placed inside the hbox/vbx widgets of
  * the parent groups. However the "legacy" mixer controls (before
@@ -887,6 +907,13 @@ load_devinfo (int dev)
   int i, n, val, left, right, mx, g, mask, shift;
   int angle, vol;
   int width;
+  int show_all = show_legacy;
+#ifdef SECTION_LAYOUT
+  mixer_layout layout = { 0 };
+  gboolean sectioned;
+  const char *title = NULL;
+  enum section_id section = PLAYBACK;
+#endif
   int ngroups = 0;
   int parent = 0;
   int change_color;
@@ -922,17 +949,12 @@ load_devinfo (int dev)
       return NULL;
     }
   extrec[dev] = g_new0 (oss_mixext, n+1);
-  extnames = g_new (char *, n+1);
+  extnames = g_new0 (char *, n+1);
   widgets = g_new0 (GtkWidget *, n);
   orient = g_new0 (gboolean, n);
 
   for (i = 0; i < n; i++)
     {
-      change_color = 0;
-      mask = 0xff;
-      shift = 8;
-      expand = TRUE;
-
       thisrec = &extrec[dev][i];
       thisrec->dev = dev;
       thisrec->ctrl = i;
@@ -945,6 +967,19 @@ load_devinfo (int dev)
 	      perror ("SNDCTL_MIX_EXTINFO");
 	  exit (-1);
 	}
+
+    }
+#ifdef SECTION_LAYOUT
+  sectioned = use_sections (extrec[dev], n);
+#endif
+
+  for (i = 0; i < n; i++)
+    {
+      thisrec = &extrec[dev][i];
+      change_color = 0;
+      mask = 0xff;
+      shift = 8;
+      expand = TRUE;
 
       if (thisrec->id[0] == '-')	/* Hidden one */
 	thisrec->id[0] = '\0';
@@ -960,11 +995,19 @@ load_devinfo (int dev)
         {
           parent = thisrec->parent;
           name = cut_name (thisrec->id);
+#ifdef SECTION_LAYOUT
+          if (sectioned && thisrec->type != MIXT_GROUP && show_all)
+            {
+              title = control_title (thisrec, &section);
+              pw = section_box (&layout, section);
+            }
+          else
+#endif
           if ((thisrec->type == MIXT_GROUP) && !change_orient && (parent == 0))
             pw = rootwid;
           else
             pw = widgets[parent];
-          if ((pw == NULL) && (show_all))
+          if ((pw == NULL) && (show_all) && thisrec->type != MIXT_GROUP)
 	    fprintf (stderr, "Control %d/%s: Parent(%d)==NULL\n", i,
                      thisrec->extname, parent);
         }
@@ -988,9 +1031,11 @@ load_devinfo (int dev)
 	case MIXT_DEVROOT:
 	  root[dev] = (oss_mixext_root *) & thisrec->data;
 	  extnames[i] = g_strdup("");
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            break;
+#endif
 	  rootwid = gtk_vbox_new (FALSE, 2);
-	  gtk_box_set_child_packing (GTK_BOX (rootwid), rootwid, TRUE, TRUE,
-                                    100, GTK_PACK_START);
 	  wid = gtk_hbox_new (FALSE, 1);
 	  gtk_box_pack_start (GTK_BOX (rootwid), wid, TRUE, TRUE, 1);
 	  gtk_widget_show_all (rootwid);
@@ -1011,6 +1056,14 @@ load_devinfo (int dev)
 	  else
             snprintf (tmp, sizeof(tmp), "%s.%s", extnames[parent], name);
 	  store_name (dev, i, tmp, extnames);
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            {
+              if (g_str_has_prefix (extnames[i], "vmix"))
+                create_update (NULL, NULL, NULL, NULL, thisrec, WHAT_VMIX, n);
+              break;
+            }
+#endif
 	  if (thisrec->flags & MIXF_FLAT)	/* Group contains only ENUM controls */
 	    expand = FALSE;
 	  ori = !orient[parent];
@@ -1064,6 +1117,13 @@ load_devinfo (int dev)
 	  val = get_value (thisrec);
 
 	  wid = gtk_label_new ("????");
+#ifdef SECTION_LAYOUT
+          if (sectioned && (thisrec->flags & MIXF_HZ))
+            {
+              g_object_set_data (G_OBJECT (wid), "rate", GINT_TO_POINTER (1));
+              gtk_misc_set_alignment (GTK_MISC (wid), 0, 0.5);
+            }
+#endif
 	  gtk_box_pack_start (GTK_BOX (pw), wid, FALSE, TRUE, 0);
 	  if (thisrec->flags & MIXF_POLL)
 	    connect_value_poll (thisrec, wid);
@@ -1107,13 +1167,17 @@ load_devinfo (int dev)
 	      snprintf (tmp, sizeof(tmp), "%s.%s", extnames[parent], name);
 	      store_name (dev, i, tmp, extnames);
 	    }
+#ifdef SECTION_LAYOUT
+          wid = gtk_check_button_new_with_label (sectioned ? title : extnames[i]);
+#else
           wid = gtk_check_button_new_with_label (extnames[i]);
+#endif
 #ifndef GTK1_ONLY
 	  if (change_color)
 	     gtk_widget_modify_bg (wid, GTK_STATE_NORMAL, &color);
 #endif /* !GTK1_ONLY */
-	  connect_onoff (thisrec, GTK_OBJECT (wid));
 	  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (wid), val);
+	  connect_onoff (thisrec, GTK_OBJECT (wid));
 	  create_update (NULL, NULL, NULL, wid, thisrec, WHAT_UPDATE, 0);
 	  gtk_box_pack_start (GTK_BOX (pw), wid, FALSE, TRUE, 0);
 	  gtk_widget_set_name (wid, extnames[i]);
@@ -1141,6 +1205,17 @@ load_devinfo (int dev)
 	  check_tooltip(thisrec, wid);
 
 	  connect_peak (thisrec, wid, wid2);
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            {
+              int bar_width = 12 + width_adjust * 2;
+              gtk_widget_set_size_request (wid, bar_width, -1);
+              gtk_widget_set_size_request (wid2, bar_width, -1);
+              gtk_box_pack_start (GTK_BOX (layout.meters), wid, FALSE, TRUE, 0);
+              gtk_box_pack_start (GTK_BOX (layout.meters), wid2, FALSE, TRUE, 0);
+              break;
+            }
+#endif
 	  gtk_widget_set_name (wid, extnames[i]);
 	  gtk_widget_set_name (wid2, extnames[i]);
 	  if (strcmp (extnames[parent], extnames[i]) != 0)
@@ -1254,6 +1329,13 @@ load_devinfo (int dev)
 	  gtk_scale_set_draw_value (GTK_SCALE (wid2), FALSE);
 	  gtk_widget_set_name (wid2, extnames[i]);
 
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            {
+              add_fader (&layout, pw, thisrec, title, wid, wid2, gang);
+              break;
+            }
+#endif
 	  if (strcmp (extnames[parent], extnames[i]) != 0)
 	    {
 	      frame = gtk_frame_new (extnames[i]);
@@ -1399,6 +1481,13 @@ load_devinfo (int dev)
 	  gtk_scale_set_draw_value (GTK_SCALE (wid), FALSE);
 	  gtk_widget_set_name (wid, extnames[i]);
 
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            {
+              add_fader (&layout, pw, thisrec, title, wid, NULL, NULL);
+              break;
+            }
+#endif
 	  if (strcmp (extnames[parent], extnames[i]) != 0)
 	    {
 	      frame = gtk_frame_new (extnames[i]);
@@ -1447,9 +1536,20 @@ load_devinfo (int dev)
 	    gtk_entry_set_editable (GTK_ENTRY (GTK_COMBO (wid)->entry),
 				    FALSE);
 	  }
+          gtk_entry_set_text (GTK_ENTRY (GTK_COMBO (wid)->entry), showenum (thisrec, val));
 	  connect_enum (thisrec, GTK_OBJECT (GTK_COMBO (wid)->entry));
 	  create_update (NULL, NULL, NULL, wid, thisrec, WHAT_UPDATE, i);
 	  gtk_widget_set_name (wid, extnames[i]);
+#ifdef SECTION_LAYOUT
+          if (sectioned)
+            {
+              GtkWidget *caption = gtk_label_new (title);
+              gtk_misc_set_alignment (GTK_MISC (caption), 0, 0.5);
+              gtk_box_pack_start (GTK_BOX (pw), caption, FALSE, FALSE, 0);
+              gtk_box_pack_start (GTK_BOX (pw), wid, FALSE, FALSE, 0);
+              break;
+            }
+#endif
 	  frame = gtk_frame_new (extnames[i]);
 #ifndef GTK1_ONLY
 	  if (change_color)
@@ -1472,6 +1572,14 @@ load_devinfo (int dev)
 
     }
 
+#ifdef SECTION_LAYOUT
+  if (sectioned)
+    rootwid = finish_layout (&layout);
+#endif
+  /* Empty IDs share the parent string. */
+  for (i = n - 1; i >= 0; i--)
+    if (extnames[i] && (i == 0 || extnames[i] != extnames[extrec[dev][i].parent]))
+      g_free (extnames[i]);
   g_free (extnames);
   g_free (widgets);
   g_free (orient);
@@ -1599,6 +1707,14 @@ update_label (oss_mixext * mixext, GtkWidget * wid, int val)
 {
   char tmp[100];
 
+#ifdef SECTION_LAYOUT
+  if (g_object_get_data (G_OBJECT (wid), "rate"))
+    {
+      snprintf (tmp, sizeof (tmp), "Sample rate   %g kHz", val / 1000.0);
+      gtk_label_set_text (GTK_LABEL (wid), tmp);
+      return;
+    }
+#endif
   if (mixext->type == MIXT_HEXVALUE)
     snprintf (tmp, sizeof(tmp), "[%s: 0x%x] ",
               gtk_widget_get_name (wid), val);
@@ -1729,7 +1845,6 @@ poll_all (gpointer data)
 {
   ctlrec_t *srec;
   oss_audioinfo ainfo;
-  char new_label[FRAME_NAME_LENGTH+1] = "";
   int status_changed = 0;
   oss_mixerinfo inf;
 
@@ -1768,22 +1883,13 @@ poll_all (gpointer data)
 	  if (ioctl (global_fd, SNDCTL_ENGINEINFO, &ainfo) == -1)
 	    {
 	      perror ("SNDCTL_ENGINEINFO");
-	      continue;
+	      break;
 	    }
-	  if (*ainfo.label != '\0')
+	  if (strncmp (srec->frame_name, ainfo.label, FRAME_NAME_LENGTH))
 	    {
-	      strncpy (new_label, ainfo.label, FRAME_NAME_LENGTH);
-	      new_label[FRAME_NAME_LENGTH] = '\0';
-	    }
-	  else
-	    {
-	      snprintf (new_label, FRAME_NAME_LENGTH, "pcm%d", srec->parm);
-	    }
-	  if ((srec->frame != NULL) &&
-	      (strncmp (srec->frame_name, new_label, FRAME_NAME_LENGTH)))
-	    {
-	      strcpy (srec->frame_name, new_label);
-     	      gtk_frame_set_label (GTK_FRAME (srec->frame), new_label);
+              snprintf (srec->frame_name, sizeof (srec->frame_name), "%.*s",
+                        FRAME_NAME_LENGTH, ainfo.label);
+              set_channel_label (srec->frame, srec->frame_name, srec->parm);
 	    }
 	  break;
 	case WHAT_VMIX:
@@ -1805,7 +1911,11 @@ poll_all (gpointer data)
 	  break;
 	case WHAT_UPDATE:
 	  if (status_changed)
-	    do_update (srec);
+            {
+              syncing = 1;
+              do_update (srec);
+              syncing = 0;
+            }
 	  break;
 	}
       srec = srec->next;
@@ -2005,7 +2115,7 @@ main (int argc, char **argv)
   /* Get Gtk to process the startup arguments */
   gtk_init (&argc, &argv);
 
-  while ((c = getopt (argc, argv, "Sbd:g:hn:w:x")) != EOF)
+  while ((c = getopt (argc, argv, "Sbd:g:hn:w:xc")) != EOF)
       switch (c)
 	{
 	case 'd':
@@ -2029,8 +2139,14 @@ main (int argc, char **argv)
 	  width_adjust -= v;
 	  break;
 
-	case 'x':
-	  show_all = 0;
+	case 'c':
+#ifdef SECTION_LAYOUT
+          classic_layout = 1;
+#endif
+          break;
+
+        case 'x':
+          show_legacy = 0;
 	  break;
 
 	case 'b':
@@ -2049,6 +2165,7 @@ main (int argc, char **argv)
 	  printf ("Usage: %s [options...]\n", argv[0]);
 	  printf ("       -h          Prints help (this screen)\n");
 	  printf ("       -d<dev#>    Selects the mixer device\n");
+	  printf ("       -c          Use the classic driver layout\n");
 	  printf ("       -x          Hides the \"legacy\" mixer controls\n");
 	  printf ("       -w[val]     Make mixer bit wider on screen\n");
 	  printf ("       -n[val]     Make mixer bit narrower on screen\n");
@@ -2193,23 +2310,22 @@ switch_page (GtkNotebook * notebook, GtkNotebookPage * page,
 {
 #ifdef STATUSICON
   char tmp[100];
+#endif
 
+  /* GTK1 also calls switch_page during destruction in reload_gui. */
+  if (!fully_started) return;
+  remove_timeout (data);
+  dev = page_devs[page_num];
+#ifdef STATUSICON
   if ((show_status_icon) &&
       (gtk_status_icon_is_embedded (status_icon) == TRUE))
     {
       snprintf (tmp, sizeof(tmp), "ossxmix - device %d / %s",
-                page_num, root[page_num]->name);
+                dev, root[dev]->name);
       gtk_status_icon_set_tooltip (status_icon, tmp);
     }
 #endif /* STATUSICON */
 
-  /*
-   * GTK1 calls switch_page when scrolledwin is destroyed in reload_gui.
-   * This is merely annoying, but this check prevents it nonetheless.
-   */
-  if (fully_started == 0) return;
-  remove_timeout (data);
-  dev = page_num;
   add_timeout (data);
 }
 

@@ -2,7 +2,7 @@ NAME
 ossxmix - Open Sound System GTK based GUI mixer program.
 
 SYNOPSIS
-ossxmix [-Sbhx] [-d <dev#>] [-w <value>] [-n <value>]
+ossxmix [-Sbchx] [-d <dev#>] [-w <value>] [-n <value>] [-g <w:h>]
 
 DESCRIPTION
 ossxmix is a GTK+ based mixer applet that is used to display the
@@ -12,10 +12,18 @@ audio devices are controllers that set the volume, select the input,
 perform certain functions on the speakers or set various device
 characteristics.
 
+With GTK+ 2.16 or later, recognized mixers group controls under Playback,
+Recording, Routing, Virtual mixer, Application channels and Advanced.
+Narrow windows stack these sections vertically. Each fader shows its
+current level. Link moves both stereo channels together. Application
+channels show the PCM number and the application name when available.
+Mixers with unfamiliar controls keep the driver's original grouping.
+
 OPTIONS
 -h          Display usage instructions.
 -d<dev#>    Display only mixer device dev#. If this option is not given then
             ossxmix will display all the mixers available on the system.
+-c          Use the classic driver layout for all mixers.
 -x          Hides the "legacy" mixer controls.
 -w[value]   Make the mixer slightly wider on the screen. This option affects
             only the selection boxes and peak meter LED bars. In most cases
