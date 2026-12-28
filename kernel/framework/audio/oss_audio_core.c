@@ -2114,7 +2114,8 @@ get_output_pointer (adev_p adev, dmap_p dmap, int do_adjust)
 
   if (adev->d->adrv_get_output_pointer == NULL)
     {
-      return dmap->fragment_counter * dmap->fragment_size;
+      /* USB transfers can advance the counter by a partial fragment. */
+      return dmap->byte_counter % dmap->bytes_in_use;
     }
 
   UP_STATUS (STS_PTR);
@@ -2132,13 +2133,11 @@ get_input_pointer (adev_p adev, dmap_p dmap, int do_adjust)
   oss_uint64_t ptr;
 
   if (adev->d->adrv_get_input_pointer == NULL)
-    return dmap->fragment_counter * dmap->fragment_size;
+    return dmap->byte_counter % dmap->bytes_in_use;
 
   ptr =
     adev->d->adrv_get_input_pointer (adev->engine_num, dmap,
 				     PCM_ENABLE_INPUT) & ~7;
-  if (ptr < dmap->byte_counter)
-    ptr += dmap->bytes_in_use;
   ptr %= dmap->bytes_in_use;
 
   if (do_adjust)
@@ -2150,6 +2149,28 @@ get_input_pointer (adev_p adev, dmap_p dmap, int do_adjust)
     }
 
   return ptr;
+}
+
+/* Both directions store expand_factor as device bytes per application
+ * byte, scaled by UNIT_EXPAND. Multiply before dividing to preserve small
+ * pointer increments and use 64 bits even for positions within the ring. */
+static oss_uint64_t
+device_to_user_bytes (dmap_p dmap, oss_uint64_t bytes)
+{
+  return (bytes * UNIT_EXPAND) / dmap->expand_factor;
+}
+
+/* Extend an offset within the DMA ring to a running device byte count.
+ * The hardware pointer may already have wrapped since the last interrupt. */
+static oss_uint64_t
+ring_position (dmap_p dmap, oss_uint64_t offset)
+{
+  oss_uint64_t counter = dmap->byte_counter;
+  oss_uint64_t bytes = counter - counter % dmap->bytes_in_use + offset;
+
+  if (bytes < counter)
+    bytes += dmap->bytes_in_use;
+  return bytes;
 }
 
 static int
@@ -2170,19 +2191,11 @@ get_optr (adev_p adev, dmap_p dmap, ioctl_arg arg)
   info->blocks = dmap->interrupt_count;
   dmap->interrupt_count = 0;
 
-  bytes = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
-  bytes += info->ptr;
-  if (bytes < dmap->byte_counter)
-    bytes += dmap->bytes_in_use;
+  bytes = ring_position (dmap, info->ptr);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
-  /*
-   * Adjust for format conversions. Multiply before dividing, in 64 bits:
-   * dividing first made the count advance in UNIT_EXPAND sized steps.
-   */
-  info->ptr = (info->ptr * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (unsigned int) ((bytes * UNIT_EXPAND) / dmap->expand_factor);
-  info->bytes &= 0x3fffffff;
+  info->ptr = device_to_user_bytes (dmap, info->ptr);
+  info->bytes = device_to_user_bytes (dmap, bytes) & 0x3fffffff;
 
 #ifdef DO_TIMINGS
     oss_timing_printf ("GETOPTR(%d,%d,%d)", info->bytes, info->ptr, info->blocks);
@@ -2203,23 +2216,17 @@ get_iptr (adev_p adev, dmap_p dmap, ioctl_arg arg)
     return 0;
 
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
-  info->ptr = get_input_pointer (adev, dmap, 1);
+  /* A position query must not overwrite the interrupt counter before
+   * ring_position can account for a pending wrap. */
+  info->ptr = get_input_pointer (adev, dmap, 0);
   info->blocks = dmap->interrupt_count;
   dmap->interrupt_count = 0;
 
-  bytes = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
-  bytes += info->ptr;
-  if (bytes < dmap->byte_counter)
-    bytes += dmap->bytes_in_use;
+  bytes = ring_position (dmap, info->ptr);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
-  /*
-   * Adjust for format conversions. Multiply before dividing, in 64 bits:
-   * dividing first made the count advance in UNIT_EXPAND sized steps.
-   */
-  info->ptr = (info->ptr * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (unsigned int) ((bytes * UNIT_EXPAND) / dmap->expand_factor);
-  info->bytes &= 0x3fffffff;
+  info->ptr = device_to_user_bytes (dmap, info->ptr);
+  info->bytes = device_to_user_bytes (dmap, bytes) & 0x3fffffff;
 
 #ifdef DO_TIMINGS
     oss_timing_printf ("GETIPTR(%d,%d,%d)", info->bytes, info->ptr, info->blocks);
@@ -2228,72 +2235,38 @@ get_iptr (adev_p adev, dmap_p dmap, ioctl_arg arg)
 }
 
 #ifndef OSS_NO_LONG_LONG
+/* CURRENT_*PTR counts application frames. The byte conversion already
+ * includes changes to both the channel count and sample width. */
 static int
-get_long_optr (adev_p adev, dmap_p dmap, ioctl_arg arg)
+get_long_ptr (adev_p adev, dmap_p dmap, ioctl_arg arg, int direction)
 {
   oss_count_t *ptr = (oss_count_t *) arg;
   oss_native_word flags;
   oss_uint64_t pos, bytes;
+  int frame;
 
   memset ((char *) ptr, 0, sizeof (*ptr));
-
-  if (dmap->dma_mode != PCM_ENABLE_OUTPUT || !(dmap->flags & DMAP_STARTED))
+  if (dmap->dma_mode != direction || !(dmap->flags & DMAP_STARTED))
     return 0;
 
-  ptr->fifo_samples = 0;
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
-  if (dmap->frame_size < 1)
-    dmap->frame_size = 1;
-  if (dmap->user_frame_size < 1)
-    dmap->user_frame_size = 1;
-  pos = get_output_pointer (adev, dmap, 1);
-  bytes = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
-  bytes += pos;
-  ptr->samples = (unsigned int) (bytes / dmap->frame_size);
-
-  /* Adjust for format conversions */
-  ptr->samples = (ptr->samples * UNIT_EXPAND) / dmap->expand_factor;
-
-  if (adev->d->adrv_local_qlen)
+  frame = dmap->user_frame_size > 0 ? dmap->user_frame_size : 1;
+  if (direction == PCM_ENABLE_OUTPUT)
     {
-      ptr->fifo_samples =
-	adev->d->adrv_local_qlen (adev->engine_num) / dmap->frame_size;
-      ptr->fifo_samples =
-	(ptr->fifo_samples * UNIT_EXPAND) / dmap->expand_factor;
+      pos = get_output_pointer (adev, dmap, 1);
+      if (adev->d->adrv_local_qlen)
+        {
+          int queued = adev->d->adrv_local_qlen (adev->engine_num);
+          if (queued > 0)
+            ptr->fifo_samples = device_to_user_bytes (dmap, queued) / frame;
+        }
     }
+  else
+    pos = get_input_pointer (adev, dmap, 0);
+
+  bytes = ring_position (dmap, pos);
+  ptr->samples = device_to_user_bytes (dmap, bytes) / frame;
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
-
-  return 0;
-}
-
-static int
-get_long_iptr (adev_p adev, dmap_p dmap, ioctl_arg arg)
-{
-  oss_count_t *ptr = (oss_count_t *) arg;
-  oss_native_word flags;
-  oss_uint64_t pos, bytes;
-
-  memset ((char *) ptr, 0, sizeof (*ptr));
-
-  if (dmap->dma_mode != PCM_ENABLE_INPUT || !(dmap->flags & DMAP_STARTED))
-    return 0;
-
-  ptr->fifo_samples = 0;
-  MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
-  if (dmap->frame_size < 1)
-    dmap->frame_size = 1;
-  if (dmap->user_frame_size < 1)
-    dmap->user_frame_size = 1;
-  pos = get_input_pointer (adev, dmap, 1);
-  bytes = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
-  bytes += pos;
-  /* Adjust for format conversions (multiply first, see get_optr()) */
-  ptr->samples =
-    (unsigned int) (((bytes / dmap->frame_size) * UNIT_EXPAND) /
-		    dmap->expand_factor);
-
-  MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
-
   return 0;
 }
 #endif
@@ -2309,8 +2282,7 @@ get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
 
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
   pos = get_output_pointer (adev, dmap, 1);
-  val = (dmap->byte_counter / dmap->bytes_in_use) * dmap->bytes_in_use;
-  val += pos;
+  val = ring_position (dmap, pos);
   val = dmap->user_counter - val;
   if (val < 0)
     val = 0;
@@ -2323,7 +2295,7 @@ get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
     }
 
   val += dmap->leftover_bytes;
-  val = (val * UNIT_EXPAND) / dmap->expand_factor;
+  val = device_to_user_bytes (dmap, val);
 
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 #ifdef DO_TIMINGS
@@ -2333,6 +2305,29 @@ get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
 }
 
 static int audio_space_in_queue (adev_p adev, dmap_p dmap, int count);
+
+/* Report whole application frames. Rounding each fragment up would
+ * make an empty output ring appear partially occupied after resampling. */
+static void
+get_space_geometry (dmap_p dmap, audio_buf_info *info)
+{
+  int frame = dmap->user_frame_size;
+  int bytes = device_to_user_bytes (dmap, dmap->fragment_size);
+
+  info->fragstotal = dmap->nfrags;
+  info->fragsize = bytes < frame ? frame : bytes - bytes % frame;
+}
+
+static void
+set_available_space (dmap_p dmap, audio_buf_info *info, int bytes)
+{
+  int capacity = info->fragsize * info->fragstotal;
+
+  if (bytes > capacity)
+    bytes = capacity;
+  info->bytes = bytes - bytes % dmap->user_frame_size;
+  info->fragments = info->bytes / info->fragsize;
+}
 
 static int
 get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
@@ -2348,19 +2343,7 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
       prepare_output (adev, dmap);
     }
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
-  info->fragstotal = dmap->nfrags;
-
-  info->fragsize = (dmap->fragment_size * UNIT_EXPAND) / dmap->expand_factor;
-
-  /*
-   * Make sure we report full samples. Round down: rounding up made
-   * fragsize * fragstotal larger than the buffer, so an empty buffer looked
-   * partly used to applications that compute "used = total - bytes".
-   */
-  info->fragsize =
-    (info->fragsize / dmap->user_frame_size) * dmap->user_frame_size;
-  if (info->fragsize < dmap->user_frame_size)
-    info->fragsize = dmap->user_frame_size;
+  get_space_geometry (dmap, info);
 
   if (!(adev->open_mode & OPEN_WRITE))
     {
@@ -2405,12 +2388,8 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 	oss_timing_printf ("raw bytes=%d", bytes);
       }
 #endif
-      bytes = (int) (((long long) bytes * UNIT_EXPAND) / dmap->expand_factor);	/* Round downwards */
-      bytes = (bytes / dmap->user_frame_size) * dmap->user_frame_size;	/* Truncate to frame size */
-      info->bytes = bytes;
-      info->fragments = info->fragstotal = dmap->nfrags;
-      if (info->bytes > info->fragsize * info->fragstotal)
-	info->bytes = info->fragsize * info->fragstotal;
+      set_available_space (dmap, info,
+                           bytes > 0 ? device_to_user_bytes (dmap, bytes) : 0);
 
       MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
       return 0;
@@ -2443,26 +2422,12 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
   if (info->bytes < 0)
     info->bytes = 0;
 
-  info->bytes = (info->bytes * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (info->bytes / dmap->user_frame_size) * dmap->user_frame_size;	/* Truncate to frame size */
-  if (dmap->flags & DMAP_COOKED)
-    {
-      /*
-       * Reserve some space for format conversions. Sample rate conversions
-       * may not always be able to take the "last" sample with fractional conversion
-       * ratios.
-       */
-      if (info->bytes >= dmap->frame_size)
-	info->bytes -= dmap->frame_size;	/* Substract one sample. */
-    }
-  info->fragments = info->bytes / info->fragsize;
-
+  info->bytes = device_to_user_bytes (dmap, info->bytes);
+  /* Reserve one application frame for fractional rate conversions. */
+  if ((dmap->flags & DMAP_COOKED) && info->bytes >= dmap->user_frame_size)
+    info->bytes -= dmap->user_frame_size;
+  set_available_space (dmap, info, info->bytes);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
-
-  if (info->bytes > info->fragsize * info->fragstotal)
-    info->bytes = info->fragsize * info->fragstotal;
-  if (info->fragments > info->fragstotal)
-    info->fragments = info->fragstotal;
 
   return 0;
 }
@@ -2472,23 +2437,14 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 {
   audio_buf_info *info = (audio_buf_info *) arg;
   oss_native_word flags;
+  oss_uint64_t produced, consumed, available;
 
   memset ((char *) info, 0, sizeof (audio_buf_info));
 
   setup_fragments (adev, dmap, OPEN_READ);
   prepare_input (adev, dmap);
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
-  info->fragstotal = dmap->nfrags;
-  info->fragsize = (dmap->fragment_size * UNIT_EXPAND) / dmap->expand_factor;
-
-  /*
-   * Make sure we report full samples. Round down: rounding up made
-   * fragsize * fragstotal larger than the buffer (see get_ospace()).
-   */
-  info->fragsize =
-    (info->fragsize / dmap->user_frame_size) * dmap->user_frame_size;
-  if (info->fragsize < dmap->user_frame_size)
-    info->fragsize = dmap->user_frame_size;
+  get_space_geometry (dmap, info);
 
   if (!(adev->open_mode & OPEN_READ))
     {
@@ -2556,29 +2512,21 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
       return 0;
     }
 
-  info->bytes = (unsigned int) (dmap->byte_counter - dmap->user_counter);
+  /* Clamp before narrowing the counters, including when a device
+   * pointer temporarily lags behind the most recent read. */
+  produced = dmap->byte_counter;
+  consumed = dmap->user_counter;
+  available = produced > consumed ? produced - consumed : 0;
+  if (available > dmap->bytes_in_use)
+    available = dmap->bytes_in_use;
+  info->bytes = device_to_user_bytes (dmap, available);
 
-  if (dmap->flags & DMAP_COOKED)
-    {
-      /* Count the already converted bytes in the tmp buffer */
-      int nn = dmap->tmpbuf_len - dmap->tmpbuf_ptr;
+  /* find_input_space() has already converted these bytes for read(). */
+  if ((dmap->flags & DMAP_COOKED) && dmap->tmpbuf_len > dmap->tmpbuf_ptr)
+    info->bytes += dmap->tmpbuf_len - dmap->tmpbuf_ptr;
 
-      if (nn > 0)
-	info->bytes += nn;
-    }
-
-  if (info->bytes > dmap->bytes_in_use)
-    info->bytes = dmap->bytes_in_use;
-
-  info->bytes = (info->bytes * UNIT_EXPAND) / dmap->expand_factor;
-  info->bytes = (info->bytes / dmap->user_frame_size) * dmap->user_frame_size;
-  info->fragments = info->bytes / info->fragsize;
+  set_available_space (dmap, info, info->bytes);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
-
-  if (info->bytes > info->fragsize * info->fragstotal)
-    info->bytes = info->fragsize * info->fragstotal;
-  if (info->fragments > info->fragstotal)
-    info->fragments = info->fragstotal;
 
 #ifdef DO_TIMINGS
     oss_timing_printf ("GETISPACE(%d,%d,%d,%d)", info->bytes, info->fragments,
@@ -3621,13 +3569,13 @@ oss_audio_ioctl (int dev, struct fileinfo *bogus,
     case SNDCTL_DSP_CURRENT_OPTR:
       if (!(adev->dmask & DMASK_OUT))
 	return OSS_ENOTSUP;
-      return get_long_optr (adev, dmapout, arg);
+      return get_long_ptr (adev, dmapout, arg, PCM_ENABLE_OUTPUT);
       break;
 
     case SNDCTL_DSP_CURRENT_IPTR:
       if (!(adev->dmask & DMASK_IN))
 	return OSS_ENOTSUP;
-      return get_long_iptr (adev, dmapin, arg);
+      return get_long_ptr (adev, dmapin, arg, PCM_ENABLE_INPUT);
       break;
 #endif
 

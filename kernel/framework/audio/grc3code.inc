@@ -41,10 +41,11 @@ clamp8 (int sample)
 #define IN8(a)      ((a^0x80)<<15)
 #define OUT8(d,a)   d=((clamp8(a>>15))^0x80)
 
-#define IN16(a)     (a<<7)
+/* Preserve the sign of negative samples without shifting a signed value. */
+#define IN16(a)     ((a) * 128)
 #define OUT16(d,a)  d=clamp16(a>>7)
 
-#define INv16(a)    (_swap16(a)<<7)
+#define INv16(a)    (_swap16(a) * 128)
 #define OUTv16(d,a) d=_swap16(clamp16(a>>7))
 
 #define IN32(a)     (a)

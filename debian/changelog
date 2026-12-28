@@ -1,3 +1,24 @@
+oss4 (4.2-build2020-19) unstable; urgency=medium
+
+  * oss4-dkms: report buffer space and stream positions in application
+    units across format conversions, partial USB packets and ring wraps.
+    Preserve 64-bit frame counters on long streams.
+  * Correct fixed-point vmix unity gain and avoid shifting negative
+    16-bit samples in the GRC3 resampler.
+  * Test audio accounting, USB capture, vmix and resampling in CI.
+
+ -- Rafael Diniz <rafael@riseup.net>  Mon, 28 Dec 2026 20:00:00 +0000
+
+oss4 (4.2-build2020-18) unstable; urgency=medium
+
+  * oss4-gtk: group recognized mixer controls by function and stack sections
+    in narrow windows. Show levels, stereo links and PCM numbers, and place
+    meters beside their faders. Keep the classic layout available with -c.
+  * Avoid redundant mixer writes when refreshing controls or moving linked
+    faders. Keep mixer tabs associated with the correct device after unplug.
+
+ -- Rafael Diniz <rafael@riseup.net>  Mon, 28 Dec 2026 01:32:25 +0000
+
 oss4 (4.2-build2020-17) unstable; urgency=medium
 
   * oss_usb: reuse Linux audio interface slots across USB port changes for

@@ -17,5 +17,7 @@ jobs:
           persist-credentials: false
       - name: Test driver control paths
         run: python3 tests/driver-controls.py
+      - name: Test audio accounting, USB capture, fixed-point vmix and resampling
+        run: python3 tests/audio-regression.py
       - name: Build and verify DKMS modules
         run: tests/build-linux-modules.sh /usr/src/linux-headers-*-amd64

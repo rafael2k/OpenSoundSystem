@@ -197,7 +197,7 @@ extern void vmix_rec_export_float (vmix_portc_t * portc, int nsamples);
 #endif
 
 #define DB_SIZE	50
-#define VMIX_VOL_SCALE	127
+#define VMIX_VOL_SCALE	128	/* Fixed-point unity gain (Q7) */
 
 #ifdef CONFIG_OSS_VMIX_FLOAT
    extern const float vmix_db_table[DB_SIZE + 1];
