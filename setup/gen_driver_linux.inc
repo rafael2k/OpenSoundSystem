@@ -1,23 +1,16 @@
+/* Shared by srcconf and the Linux Kbuild host tool. */
 static void
-generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
-                 char *dirname, char *topdir)
+generate_linux_module (FILE *src, const char *name, const char *bus,
+                       const char *purpose, const char *dirname,
+                       const char *devices)
 {
-  /* Linux version */
-
-  FILE *f, *src;
+  FILE *f;
   char tmp[256], line[256], *p, *s;
-  int i, n = 0;
+  int i;
   char *options[MAXOPTS];
   char *option_desc[MAXOPTS];
   char desc[65536];
   int nopts = 0;
-
-  sprintf (tmp, "target/build/%s.c", name);
-  if ((src = fopen (tmp, "w")) == NULL)
-    {
-      perror (tmp);
-      exit (-1);
-    }
 
   fprintf (src, "/*\n");
   fprintf (src, " * Automatically generated file - do not edit.\n");
@@ -25,13 +18,13 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
 
   fprintf (src, "#define DRIVER_NAME\t%s\n", name);
   fprintf (src, "#define DRIVER_NICK\t\"%s\"\n", name);
-  fprintf (src, "#define DRIVER_PURPOSE\t\"%s\"\n", conf->purpose);
+  fprintf (src, "#define DRIVER_PURPOSE\t\"%s\"\n", purpose);
   fprintf (src, "#define DRIVER_STR_INFO\t%s_str_info\n", name);
   fprintf (src, "#define DRIVER_ATTACH\t%s_attach\n", name);
   fprintf (src, "#define DRIVER_DETACH\t%s_detach\n", name);
   fprintf (src, "#define DRIVER_SUSPEND\t%s_suspend\n", name);
   fprintf (src, "#define DRIVER_RESUME\t%s_resume\n", name);
-  fprintf (src, "#define DRIVER_TYPE\tDRV_%s\n", conf->bus);
+  fprintf (src, "#define DRIVER_TYPE\tDRV_%s\n", bus);
   fprintf (src, "\n");
 
 /*
@@ -97,13 +90,13 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
   if (nopts > 0 && *desc != 0)
     option_desc[nopts - 1] = strdup (desc);
 
-  if ((f = fopen ("devices.list", "r")) == NULL)
+  if (strcmp (bus, "VIRTUAL") != 0 && (f = fopen (devices, "r")) == NULL)
     {
-      perror ("devices.list");
+      perror (devices);
       exit (-1);
     }
 
-  if (strcmp (conf->bus, "PCI") == 0)
+  if (strcmp (bus, "PCI") == 0)
     {
       fprintf (src, "#include <linux/mod_devicetable.h>\n\n");
       fprintf (src, "#include <linux/pci_ids.h>\n\n");
@@ -124,8 +117,6 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
 
 	  if (strcmp (line, name) != 0)
 	    continue;
-
-	  n++;
 
 	  s = p;
 	  while (*p && *p != '\t')
@@ -154,7 +145,7 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
       fprintf (src, "\n");
     }
 
-  if (strcmp (conf->bus, "USB") == 0)
+  if (strcmp (bus, "USB") == 0)
     {
       fprintf (src, "#include <linux/mod_devicetable.h>\n\n");
       fprintf (src, "#undef strcpy\n");
@@ -178,8 +169,6 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
 
 	  if (strcmp (line, name) != 0)
 	    continue;
-
-	  n++;
 
 	  s = p;
 	  while (*p && *p != '\t')
@@ -240,16 +229,11 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
     }
   fprintf (src, "\n");
   fprintf (src, "\n");
+}
 
-  fclose (src);
-
-  sprintf (tmp, "%s/%s", dirname, cfg_header);
-  if ((src = fopen (tmp, "w")) == NULL)
-    {
-      perror (tmp);
-      exit (-1);
-    }
-
+static void
+generate_linux_header (FILE *src, const char *name, const char *bus)
+{
   fprintf (src, "/*\n");
   fprintf (src, " * Automatically generated file - do not edit.\n");
   fprintf (src, " */\n");
@@ -264,13 +248,11 @@ generate_driver (char *name, conf_t * conf, char *cfg_name, char *cfg_header,
   fprintf (src, "#define DRIVER_DETACH\t%s_detach\n", name);
   fprintf (src, "#define DRIVER_SUSPEND\t%s_suspend\n", name);
   fprintf (src, "#define DRIVER_RESUME\t%s_resume\n", name);
-  fprintf (src, "#define DRIVER_TYPE\tDRV_%s\n", conf->bus);
+  fprintf (src, "#define DRIVER_TYPE\tDRV_%s\n", bus);
   fprintf (src, "\n");
 
   fprintf (src, "extern int DRIVER_ATTACH(oss_device_t *ossdev);\n");
   fprintf (src, "extern int DRIVER_DETACH(oss_device_t *ossdev);\n");
   fprintf (src, "extern int DRIVER_SUSPEND(oss_device_t *ossdev);\n");
   fprintf (src, "extern int DRIVER_RESUME(oss_device_t *ossdev);\n");
-
-  fclose (src);
 }

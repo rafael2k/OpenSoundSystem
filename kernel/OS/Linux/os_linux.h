@@ -241,7 +241,9 @@ extern oss_native_word oss_virt_to_bus (void *addr);
  * These macros are obsolete and should not be used in any new code.
  * Use the timeout mechanism (see the timeout(9F) Solaris man page).
  */
+#ifndef DEFINE_TIMER
 #define DEFINE_TIMER(name, proc)	static timeout_id_t name = 0
+#endif
 #define REMOVE_TIMER(name, proc)	{if (name != 0) oss_untimeout(name);}
 #define INIT_TIMER(name,proc)
 typedef void (*timeout_func_t) (void *);

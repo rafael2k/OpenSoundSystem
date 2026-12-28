@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += osscore.o
+osscore-y := setup/Linux/oss/build/osscore.o kernel/OS/Linux/os_linux.o
+osscore-y += $(addprefix kernel/framework/, \
+	ac97/oss_ac97.o audio/oss_audio_core.o audio/oss_audiofmt.o \
+	audio/oss_grc3.o audio/oss_spdif.o midi/oss_default_timer.o \
+	midi/oss_midi_core.o midi/oss_midi_mapper.o midi/oss_midi_parser.o \
+	midi/oss_midi_queue.o midi/oss_midi_timers.o midi_stubs/oss_midi_stubs.o \
+	mixer/oss_mixer_core.o osscore/oss_core_options.o osscore/oss_core_services.o \
+	osscore/oss_memblk.o remux/oss_remux.o sndstat/oss_sndstat.o \
+	uart401/oss_uart401.o)
+
+ifeq ($(CONFIG_OSS4_VMIX),y)
+ccflags-y += -DCONFIG_OSS_VMIX
+osscore-y += $(addprefix kernel/framework/, \
+	vmix_core/vmix_core.o vmix_core/vmix_input.o \
+	vmix_core/vmix_output.o)
+endif

@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-2.0-only
+oss4-$(CONFIG_OSS4_LYNXONE) += lynxone
+oss4-$(CONFIG_OSS4_ALI5455) += oss_ali5455
+oss4-$(CONFIG_OSS4_ATIAUDIO) += oss_atiaudio
+oss4-$(CONFIG_OSS4_AUDIGYLS) += oss_audigyls
+oss4-$(CONFIG_OSS4_AUDIOLOOP) += oss_audioloop
+oss4-$(CONFIG_OSS4_AUDIOPCI) += oss_audiopci
+oss4-$(CONFIG_OSS4_CMI878X) += oss_cmi878x
+oss4-$(CONFIG_OSS4_CMPCI) += oss_cmpci
+oss4-$(CONFIG_OSS4_CS4281) += oss_cs4281
+oss4-$(CONFIG_OSS4_CS461X) += oss_cs461x
+oss4-$(CONFIG_OSS4_DIGI96) += oss_digi96
+oss4-$(CONFIG_OSS4_EMU10K1X) += oss_emu10k1x
+oss4-$(CONFIG_OSS4_ENVY24) += oss_envy24
+oss4-$(CONFIG_OSS4_ENVY24HT) += oss_envy24ht
+oss4-$(CONFIG_OSS4_FMEDIA) += oss_fmedia
+oss4-$(CONFIG_OSS4_GEODE) += oss_geode
+oss4-$(CONFIG_OSS4_HDAUDIO) += oss_hdaudio
+oss4-$(CONFIG_OSS4_ICH) += oss_ich
+oss4-$(CONFIG_OSS4_IMUX) += oss_imux
+oss4-$(CONFIG_OSS4_MADI) += oss_madi
+oss4-$(CONFIG_OSS4_MIDILOOP) += oss_midiloop
+oss4-$(CONFIG_OSS4_MIDIMIX) += oss_midimix
+oss4-$(CONFIG_OSS4_SBLIVE) += oss_sblive
+oss4-$(CONFIG_OSS4_SBPCI) += oss_sbpci
+oss4-$(CONFIG_OSS4_SBXFI) += oss_sbxfi
+oss4-$(CONFIG_OSS4_SOLO) += oss_solo
+oss4-$(CONFIG_OSS4_TRIDENT) += oss_trident
+oss4-$(CONFIG_OSS4_USB) += oss_usb
+oss4-$(CONFIG_OSS4_USERDEV) += oss_userdev
+oss4-$(CONFIG_OSS4_VIA823X) += oss_via823x
+oss4-$(CONFIG_OSS4_VIA97) += oss_via97
+oss4-$(CONFIG_OSS4_YMF7XX) += oss_ymf7xx
+
+# Without an external configuration build the full DKMS driver set.
+oss-drivers := $(oss4-y)
+ifndef CONFIG_OSS4_CONFIGURED
+oss-drivers += $(oss4-)
+endif
+
+lynxone-extra := lynx_hal.o
+oss_envy24-extra := envy24_1010lt.o envy24_6fire.o envy24_default.o \
+	envy24_direct.o envy24_ews88d.o envy24_tdif.o
+oss_envy24ht-extra := envy24ht_ac97.o envy24ht_ap192.o envy24ht_aureon.o \
+	envy24ht_julia.o envy24ht_revo51.o envy24ht_revo71.o
+oss_hdaudio-extra := hdaudio_abit_AA8.o hdaudio_asus_P4B_E.o hdaudio_asus_m9.o \
+	hdaudio_codec.o hdaudio_eeepc.o hdaudio_ferrari5k.o hdaudio_generic.o \
+	hdaudio_gpio_handlers.o hdaudio_scaleoP.o hdaudio_si3055.o \
+	hdaudio_thinkpad_r61.o hdaudio_vaio_vgn.o
+oss_madi-extra := madi_mixer.o
+oss_sbxfi-extra := sbxfi_hwaccess.o
+oss_usb-extra := ossusb_audio.o ossusb_midi.o ossusb_midisport.o \
+	ossusb_ymhmidi.o
+oss_userdev-extra := oss_userdev_devicepair.o
+
+# Keep the driver's own object under kernel/drv/ so its name never
+# collides with the composite module at the top level.
+define oss_driver
+obj-m += $(1).o
+$(1)-y := $$(addprefix kernel/drv/$(1)/,$(1).o $$($(1)-extra)) $(1)_module.o
+$$(addprefix $(obj)/,$$($(1)-y)): $(obj)/$(1)_cfg.h
+$(obj)/$(1)_cfg.h $(obj)/$(1)_module.c: $(wildcard $(src)/kernel/drv/$(1)/.config \
+	$(src)/kernel/drv/$(1)/.name $(src)/kernel/drv/$(1)/.devices $(src)/kernel/drv/$(1)/.params)
+endef
+$(foreach drv,$(oss-drivers),$(eval $(call oss_driver,$(drv))))
+
+hostprogs := setup/Linux/kbuild/oss-gen
+# Also clean files left over from a previous, wider selection.
+oss-all-drivers := $(oss4-y) $(oss4-) $(oss4-n)
+targets += $(addsuffix _cfg.h,$(oss-all-drivers)) $(addsuffix _module.c,$(oss-all-drivers))
+quiet_cmd_oss_gen = GEN     $@
+      cmd_oss_gen = (cd $(src)/kernel/drv/$* && $(abspath $(obj))/setup/Linux/kbuild/oss-gen \
+	$(if $(filter %.h,$@),header,module) $*) > $@
+
+$(obj)/%_cfg.h: $(obj)/setup/Linux/kbuild/oss-gen FORCE
+	$(call if_changed,oss_gen)
+
+$(obj)/%_module.c: $(obj)/setup/Linux/kbuild/oss-gen FORCE
+	$(call if_changed,oss_gen)

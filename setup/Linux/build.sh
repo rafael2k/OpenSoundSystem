@@ -107,12 +107,13 @@ cp -a $SRCDIR/setup/Linux/oss/* prototype/$OSSLIBDIR/
 cp -a $SRCDIR/setup/Linux/sbin prototype/usr/
 chmod +x prototype/$OSSLIBDIR/scripts/*
 
-if ! $LD -r -o prototype/$OSSLIBDIR/$OBJECTS/osscore.o target/objects/*.o
+if test "$OSS_USERSPACE_ONLY" != 1 && ! $LD -r -o prototype/$OSSLIBDIR/$OBJECTS/osscore.o target/objects/*.o
 then
   echo Linking osscore failed!
 fi
 
-rm -f devlist.txt devices.list
+: > devlist.txt
+rm -f devices.list
 
 for n in `find kernel/ -name .devices`
 do
@@ -121,6 +122,7 @@ done
 
 for n in target/modules/*.o
 do
+	test "$OSS_USERSPACE_ONLY" != 1 || break
 	N=`basename $n .o`
 	$LD -r -o prototype/$OSSLIBDIR/$MODULES/$N.o $n
 	echo Check devices for $N
@@ -146,7 +148,7 @@ $TXT2MAN -t "osscore" -v "OSS Devices" -s 7 /tmp/ossman.txt | gzip -9 > prototyp
 rm -f /tmp/ossman.txt
 
 # Link the optional NOREGPARM modules
-if test -d noregparm
+if test "$OSS_USERSPACE_ONLY" != 1 && test -d noregparm
 then
    $LD -r -o prototype/$OSSLIBDIR/objects.noregparm/osscore.o noregparm/target/objects/*.o
 
@@ -170,7 +172,7 @@ do
 	$TXT2MAN -t "$CMD" -v "OSS System Administration Commands" -s 1 $n | gzip -9 > prototype/usr/share/man/man1/$N.1.gz
 done
 
-if ! cp lib/libOSSlib/libOSSlib.so lib/libsalsa/.libs/libsalsa.so.2.0.0 prototype/$OSSLIBDIR/lib
+if test "$OSS_USERSPACE_ONLY" != 1 && ! cp lib/libOSSlib/libOSSlib.so lib/libsalsa/.libs/libsalsa.so.2.0.0 prototype/$OSSLIBDIR/lib
 then
   echo Warning: No libsalsa library compiled
 fi

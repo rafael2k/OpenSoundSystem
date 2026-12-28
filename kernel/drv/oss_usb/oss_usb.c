@@ -14,7 +14,9 @@
  *
  */
 
+#ifndef KBUILD_MODNAME
 #define KBUILD_MODNAME oss_usb
+#endif
 #include "oss_config.h"
 #include "ossusb.h"
 

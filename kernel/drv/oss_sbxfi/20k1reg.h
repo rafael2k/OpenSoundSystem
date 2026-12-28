@@ -10,7 +10,7 @@ Creative Confidential
 Copyright (C) Creative Technology, Ltd., 2007. All rights reserved.
 *******************************************************************************
 **/
-#ifndef _201kreg_H
+#ifndef _20k1reg_H
 #define _20k1reg_H
 
 

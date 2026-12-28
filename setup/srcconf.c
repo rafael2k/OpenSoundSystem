@@ -478,6 +478,33 @@ parse_config (FILE * f, conf_t * conf, char *comment)
 
 #if defined(linux)
 #include "gen_driver_linux.inc"
+
+static void
+generate_driver (char *name, conf_t *conf, char *cfg_name, char *cfg_header,
+                 char *dirname, char *topdir)
+{
+  char tmp[256];
+  FILE *src;
+
+  sprintf (tmp, "target/build/%s.c", name);
+  if ((src = fopen (tmp, "w")) == NULL)
+    {
+      perror (tmp);
+      exit (-1);
+    }
+  generate_linux_module (src, name, conf->bus, conf->purpose, dirname,
+                         "devices.list");
+  fclose (src);
+
+  sprintf (tmp, "%s/%s", dirname, cfg_header);
+  if ((src = fopen (tmp, "w")) == NULL)
+    {
+      perror (tmp);
+      exit (-1);
+    }
+  generate_linux_header (src, name, conf->bus);
+  fclose (src);
+}
 #endif
 
 #if defined(__FreeBSD__)

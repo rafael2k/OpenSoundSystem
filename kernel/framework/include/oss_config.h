@@ -352,6 +352,7 @@ extern void oss_audio_set_error (int dev, int mode, int err, int parm);
  */
 #define osp osp_is_obsolete[]
 #define CREATE_OSP(osdev) CREATE_OSP_is_obsolete
+#undef printk
 #define printk() 	printk_is_obsolete
 #define REQUEST_REGION(start, len, name) REQUEST_REGION_is_obsolete
 #define CHECK_REGION(start, len) 	CHECK_REGION_is_obsolete

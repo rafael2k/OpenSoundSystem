@@ -30,8 +30,12 @@
 #undef strlen
 #define strlen oss_strlen
 
-static int module_major = 0;
-static int instance = 0;
+#if DRIVER_TYPE == DRV_PCI
+static int module_major;
+#endif
+#if DRIVER_TYPE == DRV_PCI || DRIVER_TYPE == DRV_USB
+static int instance;
+#endif
 
 MODULE_LICENSE ("GPL v2");
 MODULE_DESCRIPTION ("Open Sound System '" DRIVER_PURPOSE "' driver module");
@@ -43,6 +47,9 @@ extern int DRIVER_DETACH (oss_device_t * osdev);
 #if DRIVER_TYPE==DRV_PCI
 #define DRIVER_TYPE_OK
 
+extern int DRIVER_SUSPEND (oss_device_t * osdev);
+extern int DRIVER_RESUME (oss_device_t * osdev);
+extern void oss_pcie_init (oss_device_t * osdev, int flags);
 #include "pci_wrapper.inc"
 
 // MODULE_DEVICE_TABLE(pci, id_table);
@@ -246,6 +253,6 @@ oss_cmn_err (int level, const char *s, ...)
   va_end (ap);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,2,0)
+#if !defined(OSS_KBUILD) && LINUX_VERSION_CODE < KERNEL_VERSION(6,2,0)
 #include "osscore_symbols.inc"
 #endif

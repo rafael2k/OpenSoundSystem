@@ -30,10 +30,7 @@ kdist_config kdist_configure: prep-deb-files
 # kdist* rules. It is responsible for cleaning up any changes that have
 # been made by the other kdist_commands (except for the .deb files created)
 kdist_clean:
-	cd core && rm -f *.o *.ko *.mod.c *.mod.o .*.cmd modules.order Module.symvers limits.h && rm -rf .tmp_versions && cd ..
-	cd drivers && rm -f *.o *.ko *.mod.c *.mod.o .*.cmd modules.order osscore_symbols.inc && rm -rf .tmp_versions && cd ..
-#	rm -f driver/*.o driver/*.ko
-#
+	$(MAKE) -C $(KSRC) M=$(CURDIR) clean
 ### end  KERNEL SETUP
 
 
@@ -44,12 +41,10 @@ binary-modules:
 	dh_installdirs lib/modules/$(KVERS)/kernel/oss4
 
 	# Build the modules
-	$(MAKE) -C $(KSRC) M=$(PWD)/core modules
-	$(MAKE) -C $(PWD)/drivers osscore_symbols.inc
-	$(MAKE) -C $(KSRC) M=$(PWD)/drivers modules
+	$(MAKE) -C $(KSRC) M=$(CURDIR) modules
 
 	# Install the modules
-	cp core/osscore.ko drivers/*.ko debian/$(PKGNAME)/lib/modules/$(KVERS)/kernel/oss4
+	cp *.ko debian/$(PKGNAME)/lib/modules/$(KVERS)/kernel/oss4
 
 	dh_installdocs
 	dh_installchangelogs
