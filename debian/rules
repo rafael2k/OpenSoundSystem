@@ -18,15 +18,14 @@ stamp-prepare-oss4:
 	cd $(CURDIR)/build-tree/oss-build && $(CURDIR)/configure --enable-libsalsa=NO --config-vmix=FIXEDPOINT
 
 ifneq ($(DEB_HOST_ARCH_OS),hurd)
-	# we do NOT want to build the kernel modules now
-	sed -i -e 's/SUBDIRS=lib cmd \(.*\)/SUBDIRS=lib cmd os_cmd/' $(CURDIR)/build-tree/oss-build/Makefile
-	echo > $(CURDIR)/build-tree/oss-build/.makefile
+	# Build userspace here. DKMS compiles the kernel modules separately.
+	echo 'SUBDIRS := lib cmd os_cmd' > $(CURDIR)/build-tree/oss-build/.makefile
 endif
 
 	touch $@
 
 stamp-build-oss4:
-	cd $(CURDIR)/build-tree/oss-build && make build
+	cd $(CURDIR)/build-tree/oss-build && OSS_USERSPACE_ONLY=1 $(MAKE) build
 
 ifeq ($(DEB_HOST_ARCH_OS),linux)
 	# TODO: rewrite upstream's 'build.sh' from scratch
@@ -35,8 +34,9 @@ ifeq ($(DEB_HOST_ARCH_OS),linux)
 	> $(CURDIR)/build-tree/oss-build/prototype/usr/lib/oss/etc/devices.list
 
 	for n in `cat $(CURDIR)/build-tree/oss-build/prototype/usr/lib/oss/etc/devices.list | cut -f 1 | uniq` ; do \
-	    ( sed "s:CONFIGFILEPATH:/etc/oss4/conf:g" < $(CURDIR)/build-tree/oss-build/noregparm/kernel/drv/$$n/$$n.man > /tmp/ossman.txt && \
-	    /usr/bin/txt2man -t "$$n" -v "OSS Devices" -s 7 /tmp/ossman.txt | gzip -9 > $(CURDIR)/build-tree/oss-build/prototype/usr/share/man/man7/$$n.7.gz ) \
+	    test -f kernel/drv/$$n/$$n.man || continue; \
+	    ( sed "s:CONFIGFILEPATH:/etc/oss4/conf:g" < kernel/drv/$$n/$$n.man > build-tree/ossman.txt && \
+	    /usr/bin/txt2man -t "$$n" -v "OSS Devices" -s 7 build-tree/ossman.txt | gzip -9 > $(CURDIR)/build-tree/oss-build/prototype/usr/share/man/man7/$$n.7.gz ) \
 	done
 endif
 
@@ -71,7 +71,7 @@ build/liboss4-salsa-asound2:: stamp-build-libsalsa
 install/oss4-dkms::
 	dh_dkms
 
-stamp-source-oss4:
+stamp-source-oss4: stamp-prepare-oss4
 	bash ./debian/create-ma-tree.sh build-tree/modules/oss4 build-tree/oss-build
 	find build-tree/modules/oss4 -type f -exec chmod -x {} \;
 	touch $@

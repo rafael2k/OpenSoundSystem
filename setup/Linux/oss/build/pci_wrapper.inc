@@ -100,7 +100,7 @@ osspci_probe (struct pci_dev *pcidev, const struct pci_device_id *pciid)
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(4,6,0)
  static int
 #else
- void
+ static void
 #endif
 osspci_remove (struct pci_dev *pcidev)
 {

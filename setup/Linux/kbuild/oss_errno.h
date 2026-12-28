@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Use the target architecture's errno values. */
+#include <linux/errno.h>
+
+#define OSS_E2BIG (-E2BIG)
+#define OSS_EACCES (-EACCES)
+#define OSS_EAGAIN (-EAGAIN)
+#define OSS_EBADE (-EBADE)
+#define OSS_EBUSY (-EBUSY)
+#define OSS_ECONNRESET (-ECONNRESET)
+#define OSS_EDOM (-EDOM)
+#define OSS_EFAULT (-EFAULT)
+#define OSS_EIDRM (-EIDRM)
+#define OSS_EINTR (-EINTR)
+#define OSS_EINVAL (-EINVAL)
+#define OSS_EIO (-EIO)
+#define OSS_ELOOP (-ELOOP)
+#define OSS_ENODEV (-ENODEV)
+#define OSS_ENOENT (-ENOENT)
+#define OSS_ENOMEM (-ENOMEM)
+#define OSS_ENOSPC (-ENOSPC)
+#define OSS_ENOTSUP (-EOPNOTSUPP)
+#define OSS_ENXIO (-ENXIO)
+#define OSS_EPERM (-EPERM)
+#define OSS_EPIPE (-EPIPE)
+#define OSS_ERANGE (-ERANGE)
+#define OSS_EWOULDBLOCK (-EWOULDBLOCK)

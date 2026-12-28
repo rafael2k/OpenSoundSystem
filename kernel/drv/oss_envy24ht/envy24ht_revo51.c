@@ -25,7 +25,9 @@ static char channel_names[4][10] = {
   "headph"
 };
 
+#ifndef BIT
 #define BIT(x) (1<<(x))
+#endif
 #define BIT3 BIT(3)
 
 /*----- SPI bus for CODEC communication. */

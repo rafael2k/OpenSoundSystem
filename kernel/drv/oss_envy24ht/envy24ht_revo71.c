@@ -18,7 +18,9 @@
 #include "spdif.h"
 #include "envy24ht.h"
 
+#ifndef BIT
 #define BIT(x) (1<<(x))
+#endif
 
 #define CCLK	(1<<1)
 #define CDIN	(1<<2)		/* Currently not connected */

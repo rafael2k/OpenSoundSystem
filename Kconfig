@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: GPL-2.0-only
+mainmenu "Open Sound System external modules"
+
+config OSS4_CONFIGURED
+	bool
+	default y
+
+config OSS4_VMIX
+	bool "Fixed-point virtual mixer"
+	default y
+	help
+	  Allow multiple applications to share a hardware audio device.
+
+menu "OSS4 drivers"
+
+config OSS4_LYNXONE
+	bool "LynxONE Studio Interface"
+	default y
+
+config OSS4_ALI5455
+	bool "ALI M5455 chipset"
+	default y
+
+config OSS4_ATIAUDIO
+	bool "ATI IXP motherboard audio"
+	default y
+
+config OSS4_AUDIGYLS
+	bool "Sound Blaster Audigy LS / Live7.1"
+	default y
+
+config OSS4_AUDIOLOOP
+	bool "OSS loopback audio driver"
+	default y
+
+config OSS4_AUDIOPCI
+	bool "Ensoniq/Creative AudioPCI (ES1370)"
+	default y
+
+config OSS4_CMI878X
+	bool "CMedia CMI8788"
+	default y
+
+config OSS4_CMPCI
+	bool "C-Media CM833x audio chipset"
+	default y
+
+config OSS4_CS4281
+	bool "Crystal CS4281"
+	default y
+
+config OSS4_CS461X
+	bool "Crystal CS461x/CS4280"
+	default y
+
+config OSS4_DIGI96
+	bool "RME Digi96"
+	default y
+
+config OSS4_EMU10K1X
+	bool "Creative Sound Blaster 5.1 (Dell)"
+	default y
+
+config OSS4_ENVY24
+	bool "VIA Envy24 (ICE1712) sound chipset"
+	default y
+
+config OSS4_ENVY24HT
+	bool "VIA Envy24HT/PT (ICE1724) sound chipset"
+	default y
+
+config OSS4_FMEDIA
+	bool "ForteMedia FM 801"
+	default y
+
+config OSS4_GEODE
+	bool "National Semiconductor Geode SC1200/CS5530/CS5536"
+	default y
+
+config OSS4_HDAUDIO
+	bool "High Definition Audio (Azalia)"
+	default y
+
+config OSS4_ICH
+	bool "Intel ICH1-7, nVidia nForce, SiS7012, AMD8111/786"
+	default y
+
+config OSS4_IMUX
+	bool "OSS Input Multiplexer (IMUX)"
+	default y
+
+config OSS4_MADI
+	bool "RME MADI Digital Interface"
+	default y
+
+config OSS4_MIDILOOP
+	bool "MIDI loopback pseudo device"
+	default y
+
+config OSS4_MIDIMIX
+	bool "MIDI mixer pseudo device"
+	default y
+
+config OSS4_SBLIVE
+	bool "Creative Sound Blaster Live/Audigy"
+	default y
+
+config OSS4_SBPCI
+	bool "Creative AudioPCI97 (ES1371/ES1373/EV1938)"
+	default y
+
+config OSS4_SBXFI
+	bool "Creative Sound Blaster X-Fi"
+	default y
+
+config OSS4_SOLO
+	bool "ESS Solo-1"
+	default y
+
+config OSS4_TRIDENT
+	bool "Trident 4DWave, SiS7018, ALI M5451"
+	default y
+
+config OSS4_USB
+	bool "USB audio device support (BETA)"
+	default y
+
+config OSS4_USERDEV
+	bool "OSS client/server audio device"
+	default y
+
+config OSS4_VIA823X
+	bool "VIA VT8233/8235/8237 motherboard audio"
+	default y
+
+config OSS4_VIA97
+	bool "VIA VT82C686 (via97)"
+	default y
+
+config OSS4_YMF7XX
+	bool "Yamaha DS-XG YMF7xx"
+	default y
+
+endmenu

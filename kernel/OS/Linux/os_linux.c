@@ -348,7 +348,7 @@ osdev_create (dev_info_t * dip, int dev_type,
     case DRV_PCI:
       {
 	unsigned int subvendor;
-	char *devpath;
+	const char *devpath;
 	devpath = oss_pci_read_devpath (osdev->dip);
 	oss_pci_read_config_dword (osdev, 0x2c, &subvendor);
 

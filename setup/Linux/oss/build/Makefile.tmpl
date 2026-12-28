@@ -1,6 +1,6 @@
 include /etc/oss.conf
 
-EXTRA_CFLAGS += -I${OSSLIBDIR}/include/internals -I${OSSLIBDIR}/include/sys
+ccflags-y += -I${OSSLIBDIR}/include/internals -I${OSSLIBDIR}/include/sys
 KBUILD_EXTRA_SYMBOLS=$(PWD)/Module_Symvers
 
 ifneq ($(KERNELRELEASE),)

@@ -49,7 +49,9 @@ typedef struct _smap_t dmap_t;
 #include "soundcard.h"
 #include "audio_core.h"
 #include "mixer_core.h"
+#ifndef OSS_KBUILD
 #include "ubuntu_version_hack.inc"
+#endif
 
 MODULE_LICENSE ("GPL v2");
 MODULE_DESCRIPTION ("Open Sound System core services");

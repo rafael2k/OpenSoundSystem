@@ -1,1 +1,7 @@
-build-tree/modules/oss4/core build-tree/modules/oss4/include build-tree/modules/oss4/drivers usr/src/oss4-_VERSION_
+build-tree/modules/oss4/Kbuild usr/src/oss4-_VERSION_
+build-tree/modules/oss4/Kconfig usr/src/oss4-_VERSION_
+build-tree/modules/oss4/build.id usr/src/oss4-_VERSION_
+build-tree/modules/oss4/buildid.dat usr/src/oss4-_VERSION_
+build-tree/modules/oss4/include usr/src/oss4-_VERSION_
+build-tree/modules/oss4/kernel usr/src/oss4-_VERSION_
+build-tree/modules/oss4/setup usr/src/oss4-_VERSION_

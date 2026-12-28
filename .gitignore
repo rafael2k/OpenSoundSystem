@@ -17,3 +17,20 @@ debian/oss4-source/
 stamp-*
 
 *.o
+
+# Linux external module builds
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+*.o.d
+/Module.symvers
+/modules.order
+/.tmp_versions/
+/buildid.h
+/timestamp.h
+/*_cfg.h
+/*_module.c
+/oss.config
+/oss.config.old
+/setup/Linux/kbuild/oss-gen
