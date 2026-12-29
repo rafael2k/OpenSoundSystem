@@ -2,7 +2,7 @@ NAME
 osslatency - negotiate and measure OSS PCM buffering
 
 SYNOPSIS
-osslatency -d device [-i] [-x] [-r rate] [-c channels] [-t microseconds | -p profile | -b] [-a] [-s seconds]
+osslatency -d device [-i] [-x] [-r rate] [-c channels] [-t usec | -p profile | -b] [-a] [-s seconds]
 
 DESCRIPTION
 Opens a separate signed 16-bit native-endian PCM stream. By default the
@@ -16,14 +16,14 @@ OPTIONS
 -x		Request exclusive access to the physical device. Check the reported engine.
 -r rate		Application sample rate in Hz. The default is 48000.
 -c channels	Use 1 or 2 channels. The default is 2.
--t microseconds	Request total ring duration. Zero selects automatic sizing.
--a		Enable adaptive playback buffering. Use a run longer than ten seconds to observe a change.
+-t usec		Request total ring duration up to 2000000 microseconds. The default of zero starts at 20 ms.
+-a		Enable adaptive playback buffering. Incompatible with capture.
 -s seconds	Transfer silence or discard input for 1 to 600 seconds after a one-second warmup.
--b		Compare four targets in separate opens. Requires -s. Omit -t.
+-b		Compare 40, 20, 12 and 8 ms in separate opens. Requires -s. Omit -t and -p.
 -p file		Reuse a matching target from a saved sweep report. Use the same stream options.
 
 RESULTS
-All times are in microseconds. The negotiated ring capacity excludes
+Time fields ending in _us are in microseconds. The negotiated ring capacity excludes
 downstream buffering. The measured queue includes reported downstream
 playback delay or the readable capture backlog after each transfer.
 CPU is the percentage of one core consumed by the client process.
@@ -32,10 +32,33 @@ reported xruns and throughput within two percent of the requested rate.
 Repeat under realistic load before adopting a target. A short test
 cannot establish long-term reliability or physical round-trip latency.
 
+ADAPTIVE PLAYBACK
+After ten seconds of engine progress without underruns the write limit
+falls from four fragments to three. An underrun restores the full limit
+and restarts the timer. The ring size stays fixed. Compare negotiated_us
+with limit_us at the end of a timed run.
+
+PROFILES
+Save the entire sweep output. A successful sweep ends with a profile_v1
+line. Replay checks the engine handle, direction, stream parameters,
+adaptive setting and engine constraints before requesting the saved target.
+A different vmix client can have a different handle. Sweep again if the
+profile no longer matches. Profiles leave system defaults unchanged.
+
+EXIT STATUS
+0		Negotiation succeeded and any requested measurement passed, or at least one sweep target qualified.
+1		A device or profile error occurred, a timed trial failed its criteria, or no sweep target qualified.
+2		Invalid arguments or numeric value.
+
 EXAMPLES
 osslatency -d /dev/dsp -t 20000
+
+osslatency -d /dev/dsp -c 1 -t 20000 -a -s 30
+
 osslatency -d /dev/dsp -b -s 30 > playback.profile
+
 osslatency -d /dev/dsp -p playback.profile -s 60
+
 osslatency -d /dev/dsp -i -c 1 -s 10
 
 SEE ALSO

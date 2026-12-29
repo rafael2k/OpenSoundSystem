@@ -22,7 +22,7 @@ FILES
 /usr/bin/ossinfo
 
 SEE ALSO
-ossdevlinks(1), ossmix(1), ossxmix(1)
+ossdevlinks(1), osslatency(1), ossmix(1), ossxmix(1)
 The Getting information about devices section of the OSS Programmer's Guide
 (device_discovery(2)) gives instructions for getting device information
 in applications.

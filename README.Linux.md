@@ -78,5 +78,25 @@ list. It also checks a reduced configuration without vmix, generated-file
 cleanup and incremental driver regeneration. No root privileges or active
 sound devices are required.
 
-For live audio measurements, see the [HDA and USB benchmark](tests/audio/benchmark.md).
-For opt-in per-stream buffering, see [latency negotiation and osslatency](tests/audio/latency.md).
+## Measuring and tuning PCM latency
+
+HDA, USB and vmix clients can request a buffer duration per stream. Existing
+applications keep their current buffering unless they opt in. The Debian
+`oss4-base` package built from this tree includes `osslatency` and its man
+page. A modules-only build leaves userspace unchanged. To try the tool from
+the repository root with matching drivers already loaded, run
+
+```sh
+cc -O2 -Iinclude cmd/osslatency/osslatency.c -o ./osslatency
+ossinfo -v2
+./osslatency -d /dev/dsp -c 1 -t 20000
+```
+
+Choose a free PCM device from `ossinfo`. This example requests a 20 ms ring
+and prints the engine and fragment sizes without transferring samples.
+Closing the stream releases the settings.
+
+- [Choose a target, run a sweep and use the C API](tests/audio/latency.md)
+- [Compare direct USB with vmix on physical hardware](tests/audio/hardware.md)
+- [Measure legacy fragment sizing and audio core copies](tests/audio/benchmark.md)
+- [Run the hardware-free regression suite](tests/audio/README.md)

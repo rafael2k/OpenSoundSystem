@@ -32,3 +32,7 @@ separately on hardware before deploying a driver change.
 The [live benchmark and baseline](benchmark.md) cover queue delay, blocking
 I/O time, client CPU and xruns on HDA and USB. Run it separately with explicit
 device paths.
+
+The [latency guide](latency.md) covers negotiated and adaptive buffering.
+The [hardware checks](hardware.md) cover simultaneous playback and capture,
+profile replay and moving a live PulseAudio stream between HDA and USB.

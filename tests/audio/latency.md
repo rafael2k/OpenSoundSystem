@@ -29,7 +29,25 @@ osslatency -d /dev/dsp -c 1 -t 20000 -i -s 30
 With no `-s`, the tool opens and configures a stream without reading or
 writing audio. The default is 48 kHz stereo S16. Use `-x` to request direct
 access if the device is idle. Check the reported engine because exclusive
-access depends on system policy.
+access depends on system policy. Each open configures only that stream.
+Running the tool cannot retune a radio daemon or a PulseAudio stream.
+
+### Reading the report
+
+| Output | Meaning |
+| --- | --- |
+| `engine`, `engine_hz` | Path and clock that govern fragment sizing. The application rate may differ. |
+| `min_frames`, `max_frames`, `step_frames` | Smallest, largest and incremental fragment sizes in engine frames. |
+| `negotiated_us`, `fragment_us` | Total ring capacity and one fragment duration, rounded independently. |
+| `limit_us` | Software queue limit at the end of a timed run. Adaptive playback can lower it while the ring stays the same size. |
+| `mean_us`, `peak_us` | Average and maximum sampled playback queue or capture backlog after transfers. |
+| `max_wait_us` | Longest timed read or write, including time waiting for the thread to run. |
+| `xruns`, `frames_s`, `cpu_pct` | Underruns or overruns, application frames per second and client CPU as a percentage of one core. |
+
+For example, the [USB headset test](hardware.md) negotiated an 8 ms ring
+and reported about 10 ms queued. Playback can include samples already
+passed downstream. A capture backlog of zero means the reader drained
+the available data. Neither reading measures physical round-trip delay.
 
 ## Compare and reuse settings
 
@@ -95,10 +113,25 @@ int query_rx(int fd, oss_latency_t *result)
   sizing requests and late reconfiguration. Reopen to change the format
   or ring geometry. Linux mmap is unavailable after SET.
 - To enable adaptive playback, set `flags = OSS_LATENCY_ADAPTIVE` on SET,
-  or run `osslatency -a -s 30`. After ten seconds of engine progress without
+  or run `osslatency -d /dev/dsp -a -s 30`. After ten seconds of engine progress without
   underruns, writes can queue three periods instead of four. An underrun
   restores the fourth period and restarts the timer. Existing queued data
   stays in place. Capture always uses the full negotiated ring.
+
+### Handling a rejected request
+
+Probe with GET after selecting the PCM format. If the running driver lacks
+the extension, an older OSS build may return `EINVAL` even with a valid
+direction. Check the loaded modules as well as the userspace header.
+Applications that support older drivers can reopen and use their existing
+fragment policy. Avoid silently falling back on a configuration error.
+
+| Error on a supporting driver | What to check |
+| --- | --- |
+| `EINVAL` | Select exactly one direction, keep the target in range and request adaptation only for playback. Pass only input flags to SET. |
+| `EACCES` | Open with read access for capture or write access for playback. |
+| `EBUSY` on SET | Reopen and negotiate before I/O, buffer queries or legacy sizing calls. |
+| Unsupported operation | Check the engine, format and available buffer size. Use read/write I/O without mmap. |
 
 ## Driver constraints
 
@@ -111,7 +144,8 @@ int query_rx(int fd, oss_latency_t *result)
 For a radio application, service playback and capture independently when
 possible. An application that alternates blocking writes and reads can
 starve playback while it waits for input. A successful one-direction
-benchmark alone does not establish duplex stability.
+benchmark alone does not establish duplex stability. See the
+[duplex bench procedure and physical measurements](hardware.md).
 
 ## Validation in a Linux 6.12 guest
 
