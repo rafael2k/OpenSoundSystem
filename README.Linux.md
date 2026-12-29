@@ -77,3 +77,5 @@ The module test compares the direct and staged builds with the DKMS module
 list. It also checks a reduced configuration without vmix, generated-file
 cleanup and incremental driver regeneration. No root privileges or active
 sound devices are required.
+
+For live audio measurements, see the [HDA and USB benchmark](tests/audio/benchmark.md).

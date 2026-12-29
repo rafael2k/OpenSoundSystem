@@ -16,6 +16,7 @@ CFLAGS="-O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all" python3 t
 | `capture.inc` | A simulated 44.1 kHz mono USB microphone feeding a stereo vmix client, empty and variable-size packets, ring wraps and packed 24-bit input |
 | `playback.inc` | Fixed-point vmix at unity gain, limiting, channel order, byte order, 16-bit and 32-bit output and mute |
 | `conversion.inc` | Stereo conversion between 44.1 and 48 kHz in both directions, identical output across chunk sizes and silence on the unused channel |
+| `copies.inc` | User and ring copy byte counts for native and resampled playback and capture |
 
 The runner compiles production code with small stand-ins for kernel services
 and USB requests. It extracts selected routines from the audio core, USB
@@ -26,3 +27,7 @@ build does not discover them as driver sources.
 These are single-threaded checks. They do not exercise interrupt timing,
 locking, floating-point vmix or live device switching. Verify those paths
 separately on hardware before deploying a driver change.
+
+The [live benchmark and baseline](benchmark.md) cover queue delay, blocking
+I/O time, client CPU and xruns on HDA and USB. Run it separately with explicit
+device paths.
