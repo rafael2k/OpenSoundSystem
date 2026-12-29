@@ -1149,6 +1149,13 @@ vmix_open (int dev, int mode, int open_flags)
 	err = 0;
     }
 
+  /* A client cannot independently change the shared engine's cadence. */
+  if (!err && portc->dev_type != DT_LOOP)
+    {
+      adev->latency_engine = portc->do_src ? 0 : OSS_LATENCY_VMIX;
+      adev->latency_play_frames = mixer->play_engine.samples_per_frag;
+      adev->latency_rec_frames = mixer->record_engine.samples_per_frag;
+    }
   unlock_engines (mixer);
   return err;
 }

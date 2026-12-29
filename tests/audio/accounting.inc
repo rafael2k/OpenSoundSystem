@@ -9,6 +9,113 @@
 #define prepare_input(...) ((void)0)
 #include "space.inc"
 
+#define OSS_EINVAL (-22)
+#define OSS_ENOTSUP (-95)
+#define OSS_EBUSY (-16)
+int max_intrate = 100;
+
+audio_format_info_p oss_find_format(unsigned int fmt)
+{
+    static audio_format_info_t pcm = {.is_linear = 1, .bits = 16};
+    return fmt == AFMT_S16_NE ? &pcm : NULL;
+}
+
+#include "latency.inc"
+
+static void test_latency(void)
+{
+    audiodrv_t driver = {0};
+    sample_parms fmt = {.fmt = AFMT_S16_NE, .channels = 1, .rate = 48000};
+    dmap_t out = {.buffsize = 65536}, in = out;
+    adev_t dev = {.d = &driver, .hw_parms = fmt, .user_parms = fmt,
+                  .dmap_in = &in, .dmap_out = &out, .policy = -1,
+                  .dmask = DMASK_IN | DMASK_OUT, .min_fragments = 4,
+                  .min_block = 128, .max_block = 2048};
+    oss_latency_t l = {.direction = PCM_ENABLE_OUTPUT, .requested_us = 20000};
+    assert(sizeof l == 80);
+    assert(audio_latency(&dev, 1, &l) == OSS_ENOTSUP);
+    dev.latency_engine = OSS_LATENCY_USB;
+    assert(!audio_latency(&dev, 0, &l));
+    assert(!out.flags && !l.flags && l.step_frames == 48 && l.min_frames == 96);
+    l.requested_us = -1;
+    assert(audio_latency(&dev, 1, &l) == OSS_EINVAL);
+    l.requested_us = 20000;
+    l.flags = OSS_LATENCY_ADAPTIVE;
+    out.fragsize_rq = 11;
+    assert(audio_latency(&dev, 1, &l) == OSS_EBUSY);
+    out.fragsize_rq = 0;
+    out.mapping_flags = DMA_MAP_MAPPED;
+    assert(audio_latency(&dev, 1, &l) == OSS_ENOTSUP);
+    out.mapping_flags = 0;
+    assert(!audio_latency(&dev, 1, &l));
+    assert(l.fragment_frames == 240 && l.fragment_bytes == 480);
+    assert(l.fragment_us == 5000 && l.fragments == 4 && l.negotiated_us == 20000);
+    assert(l.queue_limit_us == 20000 && !l.queued_us && !in.flags);
+    l.flags = 0;
+    assert(audio_latency(&dev, 1, &l) == OSS_EBUSY);
+    out.flags |= DMAP_STARTED;
+    out.dma_mode = PCM_ENABLE_OUTPUT;
+    out.user_frame_size = 2;
+    out.expand_factor = UNIT_EXPAND;
+    out.data_rate = 96000;
+    out.byte_counter = 9 * out.data_rate;
+    out.user_counter = out.byte_counter + 960;
+    assert(audio_space_in_queue(&dev, &out, 0) == 960);
+    out.byte_counter += out.data_rate;
+    out.user_counter += out.data_rate;
+    assert(audio_space_in_queue(&dev, &out, 0) == 480);
+    assert(!audio_latency(&dev, 0, &l));
+    assert(l.queue_limit_us == 15000 && l.queued_us == 10000);
+    assert(out.bytes_in_use == 1920 && l.flags == (OSS_LATENCY_FIXED | OSS_LATENCY_ADAPTIVE));
+    out.user_counter = out.byte_counter + out.bytes_in_use;
+    assert(audio_space_in_queue(&dev, &out, 0) == 0);
+    out.user_counter = out.byte_counter - 2;
+    out.underrun_flag = 1;
+    assert(audio_space_in_queue(&dev, &out, 0) == 1920);
+    assert(!out.latency_reserve && out.play_underruns == 1);
+
+    l = (oss_latency_t){.direction = PCM_ENABLE_INPUT, .flags = OSS_LATENCY_ADAPTIVE};
+    assert(audio_latency(&dev, 1, &l) == OSS_EINVAL);
+    l.flags = 0;
+    assert(!audio_latency(&dev, 1, &l) && l.fragment_us == 5000);
+    in.flags |= DMAP_STARTED | DMAP_COOKED;
+    in.dma_mode = PCM_ENABLE_INPUT;
+    in.user_frame_size = 2;
+    in.expand_factor = UNIT_EXPAND;
+    in.byte_counter = 384;
+    in.tmpbuf_len = 96;
+    assert(!audio_latency(&dev, 0, &l) && l.queued_us == 5000);
+
+    /* HDA DMA descriptors, including six-channel non-power-of-two frames. */
+    out = (dmap_t){.buffsize = 65536};
+    dev.latency_engine = OSS_LATENCY_HDA;
+    dev.max_block = 0;
+    dev.hw_parms.channels = 6;
+    l = (oss_latency_t){.direction = PCM_ENABLE_OUTPUT, .requested_us = 1};
+    assert(!audio_latency(&dev, 1, &l));
+    assert(l.fragment_bytes % 128 == 0 && l.fragment_bytes % 12 == 0);
+    assert(l.fragment_us >= 10000 && l.fragment_frames == 480);
+    dev.hw_parms.channels = 2;
+    out = (dmap_t){.buffsize = 4096};
+    assert(!audio_latency(&dev, 0, &l) && l.min_frames == 256 && l.max_frames == 256);
+    out = (dmap_t){.buffsize = 256};
+    assert(audio_latency(&dev, 0, &l) == OSS_ENOTSUP);
+
+    /* 44.1 kHz application on 48 kHz vmix. Never split a mixer callback. */
+    out = (dmap_t){.buffsize = 65536};
+    dev.latency_engine = OSS_LATENCY_VMIX;
+    dev.hw_parms.channels = dev.user_parms.channels = 2;
+    dev.user_parms.rate = 44100;
+    dev.latency_play_frames = 256;
+    l = (oss_latency_t){.direction = PCM_ENABLE_OUTPUT, .requested_us = 20000};
+    assert(!audio_latency(&dev, 1, &l));
+    assert(l.rate == 48000 && l.fragment_frames == 256 && l.negotiated_us == 21333);
+    assert(l.fragment_bytes * l.fragments <= out.buffsize);
+    dev.dmask = DMASK_OUT;
+    l.direction = PCM_ENABLE_INPUT;
+    assert(audio_latency(&dev, 0, &l) == OSS_EACCES);
+}
+
 static int hardware_offset(int dev, dmap_t *dmap, int direction) { return 16; }
 static int fifo_bytes(int dev) { return 32; }
 
@@ -89,6 +196,7 @@ int main(void)
     audio_buf_info space;
     ioctl_arg arg = (ioctl_arg)&space;
 
+    test_latency();
     /* 44.1 kHz application on a 48 kHz USB headset. */
     test_pointers(&dev, ring);
     test_ring_wrap(&dev, ring);

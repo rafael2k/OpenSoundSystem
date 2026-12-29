@@ -607,6 +607,8 @@ reset_dmap (dmap_p dmap)
   dmap->interrupt_count = 0;
   dmap->expand_factor = UNIT_EXPAND;	/* 1:1 */
   dmap->play_underruns = dmap->rec_overruns = 0;
+  dmap->latency_stable_since = 0;
+  dmap->latency_reserve = 0;
   dmap->num_errors = 0;
   dmap->leftover_bytes = 0;
   dmap->leftover_buf = NULL;
@@ -2084,9 +2086,9 @@ getblksize (adev_p adev)
 	{
 	  MUTEX_ENTER (dmap->mutex, dflags);
 	  setup_fragments (adev, dmap, OPEN_READ);
-	  size = dmap->fragment_size;
 	  MUTEX_EXIT (dmap->mutex, dflags);
 	}
+      size = dmap->fragment_size;
     }
 
   if (adev->dmask & DMASK_OUT)
@@ -2097,9 +2099,9 @@ getblksize (adev_p adev)
 	{
 	  MUTEX_ENTER (dmap->mutex, dflags);
 	  setup_fragments (adev, dmap, OPEN_WRITE);
-	  size = dmap->fragment_size;
 	  MUTEX_EXIT (dmap->mutex, dflags);
 	}
+      size = dmap->fragment_size;
     }
   MUTEX_EXIT_IRQRESTORE (adev->mutex, flags);
 
@@ -2271,16 +2273,11 @@ get_long_ptr (adev_p adev, dmap_p dmap, ioctl_arg arg, int direction)
 }
 #endif
 
+/* Caller holds dmap->mutex. Include the downstream device queue. */
 static int
-get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
+playback_queued_bytes (adev_p adev, dmap_p dmap)
 {
   oss_int64_t val, pos;
-  oss_native_word flags;
-  if (dmap->dma_mode != PCM_ENABLE_OUTPUT ||
-      (dmap->mapping_flags & DMA_MAP_MAPPED))
-    return *arg = (0);
-
-  MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
   pos = get_output_pointer (adev, dmap, 1);
   val = ring_position (dmap, pos);
   val = dmap->user_counter - val;
@@ -2295,8 +2292,20 @@ get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
     }
 
   val += dmap->leftover_bytes;
-  val = device_to_user_bytes (dmap, val);
+  return device_to_user_bytes (dmap, val);
+}
 
+static int
+get_odelay (adev_p adev, dmap_p dmap, ioctl_arg arg)
+{
+  int val;
+  oss_native_word flags;
+  if (dmap->dma_mode != PCM_ENABLE_OUTPUT ||
+      (dmap->mapping_flags & DMA_MAP_MAPPED))
+    return *arg = 0;
+
+  MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
+  val = playback_queued_bytes (adev, dmap);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 #ifdef DO_TIMINGS
     oss_timing_printf ("GETODELAY(%d, %d)", adev->engine_num, val);
@@ -2432,12 +2441,34 @@ get_ospace (adev_p adev, dmap_p dmap, ioctl_arg arg)
   return 0;
 }
 
+/* Caller holds dmap->mutex. */
+static int
+capture_ready_bytes (dmap_p dmap)
+{
+  oss_uint64_t produced, consumed, available;
+  int bytes;
+
+  /* Clamp before narrowing the counters, including when a device
+   * pointer temporarily lags behind the most recent read. */
+  produced = dmap->byte_counter;
+  consumed = dmap->user_counter;
+  available = produced > consumed ? produced - consumed : 0;
+  if (available > dmap->bytes_in_use)
+    available = dmap->bytes_in_use;
+  bytes = device_to_user_bytes (dmap, available);
+
+  /* find_input_space() has already converted these bytes for read(). */
+  if ((dmap->flags & DMAP_COOKED) && dmap->tmpbuf_len > dmap->tmpbuf_ptr)
+    bytes += dmap->tmpbuf_len - dmap->tmpbuf_ptr;
+
+  return bytes;
+}
+
 static int
 get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 {
   audio_buf_info *info = (audio_buf_info *) arg;
   oss_native_word flags;
-  oss_uint64_t produced, consumed, available;
 
   memset ((char *) info, 0, sizeof (audio_buf_info));
 
@@ -2512,19 +2543,7 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
       return 0;
     }
 
-  /* Clamp before narrowing the counters, including when a device
-   * pointer temporarily lags behind the most recent read. */
-  produced = dmap->byte_counter;
-  consumed = dmap->user_counter;
-  available = produced > consumed ? produced - consumed : 0;
-  if (available > dmap->bytes_in_use)
-    available = dmap->bytes_in_use;
-  info->bytes = device_to_user_bytes (dmap, available);
-
-  /* find_input_space() has already converted these bytes for read(). */
-  if ((dmap->flags & DMAP_COOKED) && dmap->tmpbuf_len > dmap->tmpbuf_ptr)
-    info->bytes += dmap->tmpbuf_len - dmap->tmpbuf_ptr;
-
+  info->bytes = capture_ready_bytes (dmap);
   set_available_space (dmap, info, info->bytes);
   MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
 
@@ -2536,6 +2555,8 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 }
 
 #define xrand(seed) (seed=1664525*seed+1013904223)
+
+#include "latency.inc"
 
 static void
 setfragment_error (int dev)
@@ -3090,8 +3111,33 @@ oss_audio_ioctl (int dev, struct fileinfo *bogus,
   if (((cmd >> 8) & 0xff) == 'X')	/* Mixer extension API */
      return oss_mixer_ext (adev->engine_num, OSS_DEV_DSP, cmd, arg);
 
+  /* Both directions share the engine format. Once negotiated, a format
+   * change could invalidate the frame alignment of either ring. */
+  if (((adev->dmask & DMASK_IN) && dmapin->latency_set) ||
+      ((adev->dmask & DMASK_OUT) && dmapout->latency_set))
+    switch (cmd)
+      {
+      case SNDCTL_DSP_SPEED:
+      case SNDCTL_DSP_CHANNELS:
+      case SNDCTL_DSP_SETFMT:
+        if (*arg == 0)
+          break;
+        return OSS_EBUSY;
+      case SNDCTL_DSP_STEREO:
+      case SNDCTL_DSP_COOKEDMODE:
+      case SNDCTL_DSP_POLICY:
+      case SNDCTL_DSP_SETFRAGMENT:
+      case SNDCTL_DSP_SUBDIVIDE:
+        return OSS_EBUSY;
+      }
+
   switch (cmd)
     {
+    case SNDCTL_DSP_SETLATENCY:
+    case SNDCTL_DSP_GETLATENCY:
+      return audio_latency (adev, cmd == SNDCTL_DSP_SETLATENCY,
+                            (oss_latency_t *) arg);
+
     case SNDCTL_DSP_SYNC:
       oss_audio_sync (adev);
       return 0;
@@ -4499,7 +4545,18 @@ oss_audio_read (int dev, struct fileinfo *file, uio_t * buf, int count)
   return count - c;
 }
 
-/*ARGSUSED*/
+/* Adaptive playback only changes how far ahead write() can queue.
+ * Leave DMA, interrupt cadence, and all outstanding data alone. */
+static void
+latency_underrun (dmap_p dmap)
+{
+  if (dmap->latency_adaptive)
+    {
+      dmap->latency_reserve = 0;
+      dmap->latency_stable_since = dmap->byte_counter;
+    }
+}
+
 static int
 audio_space_in_queue (adev_p adev, dmap_p dmap, int count)
 {
@@ -4524,6 +4581,7 @@ audio_space_in_queue (adev_p adev, dmap_p dmap, int count)
 	cnt = dmap->bytes_in_use;
 	dmap->user_counter = dmap->byte_counter;
 	dmap->play_underruns++;
+	latency_underrun (dmap);
 	if (!dmap->underrun_flag)
 	  {
 	    /*
@@ -4547,6 +4605,15 @@ audio_space_in_queue (adev_p adev, dmap_p dmap, int count)
     cmn_err (CE_CONT, "Overflow %lld+%d, %lld\n", dmap->user_counter, cnt,
 	     dmap->byte_counter);
 
+  if (dmap->latency_adaptive && (dmap->flags & DMAP_STARTED))
+    {
+      /* After ten seconds free of underruns, keep one period empty.
+       * A late client gets the fourth period back immediately. */
+      if (dmap->byte_counter - dmap->latency_stable_since >=
+          (oss_uint64_t) dmap->data_rate * 10)
+        dmap->latency_reserve = dmap->fragment_size;
+      cnt = cnt > dmap->latency_reserve ? cnt - dmap->latency_reserve : 0;
+    }
   return cnt;
 }
 
@@ -5744,6 +5811,7 @@ do_outputintr (int dev, int intr_flags)
 	  oss_timing_printf ("  Tmp=%d", dmap->tmpbuf_ptr);
 #endif
 	  dmap->play_underruns++;
+	  latency_underrun (dmap);
 
 	  if (!dmap->underrun_flag)
 	    {

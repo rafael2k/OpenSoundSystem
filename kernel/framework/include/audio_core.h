@@ -194,6 +194,9 @@ struct _dmap_t
 		       dmap_t * dmap,
 		       void *frombuf, void *tobuf,
 		       int maxspace, int *fromlen, int *tolen);
+  int latency_set, latency_request;
+  int latency_adaptive, latency_reserve;
+  oss_uint64_t latency_stable_since;
 };
 extern int dmap_get_qlen (dmap_t * dmap);
 extern int dmap_get_qhead (dmap_t * dmap);
@@ -307,6 +310,8 @@ struct _adev_t
   oss_devnode_t devnode;
   void *vmix_mixer;		/* Pointer to the vmix_mixer_t structure for this device */
   void *prev_vmix_mixer;	/* Reserved for vmix_core */
+  int latency_engine;           /* Zero unless driver supports frame sizing */
+  int latency_play_frames, latency_rec_frames; /* vmix master periods */
 };
 
 #define UNIT_EXPAND		1024

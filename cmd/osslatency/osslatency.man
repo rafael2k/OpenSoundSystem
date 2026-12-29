@@ -1,0 +1,42 @@
+NAME
+osslatency - negotiate and measure OSS PCM buffering
+
+SYNOPSIS
+osslatency -d device [-i] [-x] [-r rate] [-c channels] [-t microseconds | -p profile | -b] [-a] [-s seconds]
+
+DESCRIPTION
+Opens a separate signed 16-bit native-endian PCM stream. By default the
+program reports the selected ring geometry and closes the stream without
+transferring samples. The device must support the OSS latency extension.
+The settings last only until close.
+
+OPTIONS
+-d device	OSS audio device path. Required.
+-i		Select capture. Timed runs activate the input and discard the samples.
+-x		Request exclusive access to the physical device. Check the reported engine.
+-r rate		Application sample rate in Hz. The default is 48000.
+-c channels	Use 1 or 2 channels. The default is 2.
+-t microseconds	Request total ring duration. Zero selects automatic sizing.
+-a		Enable adaptive playback buffering. Use a run longer than ten seconds to observe a change.
+-s seconds	Transfer silence or discard input for 1 to 600 seconds after a one-second warmup.
+-b		Compare four targets in separate opens. Requires -s. Omit -t.
+-p file		Reuse a matching target from a saved sweep report. Use the same stream options.
+
+RESULTS
+All times are in microseconds. The negotiated ring capacity excludes
+downstream buffering. The measured queue includes reported downstream
+playback delay or the readable capture backlog after each transfer.
+CPU is the percentage of one core consumed by the client process.
+The benchmark reports the lowest mean queue among trials with no
+reported xruns and throughput within two percent of the requested rate.
+Repeat under realistic load before adopting a target. A short test
+cannot establish long-term reliability or physical round-trip latency.
+
+EXAMPLES
+osslatency -d /dev/dsp -t 20000
+osslatency -d /dev/dsp -b -s 30 > playback.profile
+osslatency -d /dev/dsp -p playback.profile -s 60
+osslatency -d /dev/dsp -i -c 1 -s 10
+
+SEE ALSO
+ossinfo(1), ossmix(1), osstest(1)

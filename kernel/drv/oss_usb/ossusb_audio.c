@@ -1449,6 +1449,7 @@ ossusb_init_audiostream (ossusb_devc * devc, udi_usb_devc * usbdev, int inum,
   adev->mixer_dev = devc->mixer_dev;
   adev->rate_source = devc->portc[0].audio_dev;
   adev->max_block = 256;
+  adev->latency_engine = OSS_LATENCY_USB;
   adev->min_fragments = 4;	/* vmix needs this */
 
   prepare_altsetting (devc, portc, 1);

@@ -79,3 +79,4 @@ cleanup and incremental driver regeneration. No root privileges or active
 sound devices are required.
 
 For live audio measurements, see the [HDA and USB benchmark](tests/audio/benchmark.md).
+For opt-in per-stream buffering, see [latency negotiation and osslatency](tests/audio/latency.md).

@@ -20,7 +20,7 @@ def prepare(tmp):
     output = Path("kernel/framework/vmix_core/vmix_output.c").read_text()
     (tmp / "space.inc").write_text(
         section(core, "static oss_uint64_t\nget_output_pointer (", "#define xrand(")
-        + section(core, "static int\naudio_space_in_queue (", "static int\nfind_output_space ("))
+        + section(core, "static void\nlatency_underrun (", "static int\nfind_output_space ("))
     (tmp / "usb.inc").write_text(
         section(core, "void\noss_audio_inc_byte_counter (", "static void\ndo_inputintr (")
         + section(usb, "#define TMPBUF_SIZE", "\n") + "\n"
@@ -29,7 +29,7 @@ def prepare(tmp):
         + section(usb, "static int\ninput_request_size (", "static void\nusbaudio_trigger ("))
     (tmp / "output.inc").write_text(output[:output.index("static void\nvmix_play_callback (")])
     (tmp / "io.inc").write_text(
-        section(core, "static void\ncopy_read_noninterleaved(", "/*ARGSUSED*/\nstatic int\naudio_space_in_queue (")
+        section(core, "static void\ncopy_read_noninterleaved(", "static void\nlatency_underrun (")
         + section(core, "static void\nstore_tmp_data (", "#ifdef MANAGE_DEV_DSP"))
 
 

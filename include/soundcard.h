@@ -1431,6 +1431,40 @@ typedef unsigned short oss_peaks_t[MAX_PEAK_CHANNELS];
 
 #define SNDCTL_DSP_POLICY		__SIOW('P', 45, int)	/* See the manual */
 
+/* OSS4 extension for PCM read/write streams. Select format, channels and
+ * rate before SET. GET takes only direction and does not prepare the device.
+ * All geometry is in engine frames/bytes, including when OSS resamples.
+ * The ring capacity excludes downstream queues. queued_us includes them
+ * on playback and reports readable backlog on capture. */
+typedef struct oss_latency
+{
+  int direction;                /* PCM_ENABLE_OUTPUT or PCM_ENABLE_INPUT */
+  int requested_us;             /* SET: target ring duration, 0 for automatic */
+  int flags;
+#define OSS_LATENCY_ADAPTIVE    0x01 /* SET: adapt playback write limit */
+#define OSS_LATENCY_FIXED       0x02 /* GET/SET: ring geometry committed */
+  int engine;
+#define OSS_LATENCY_HDA         1
+#define OSS_LATENCY_USB         2
+#define OSS_LATENCY_VMIX        3
+  int rate;
+  int frame_bytes;
+  int min_frames;               /* minimum frames per fragment */
+  int max_frames;
+  int step_frames;
+  int fragment_frames;
+  int fragment_bytes;
+  int fragment_us;
+  int fragments;
+  int negotiated_us;
+  int queue_limit_us;           /* current software limit within the ring */
+  int queued_us;
+  int reserved[4];
+} oss_latency_t;
+
+#define SNDCTL_DSP_SETLATENCY   __SIOWR('P', 70, oss_latency_t)
+#define SNDCTL_DSP_GETLATENCY   __SIOWR('P', 71, oss_latency_t)
+
 /*
  ****************************************************************************
  * Few ioctl calls that are not official parts of OSS. They have been used

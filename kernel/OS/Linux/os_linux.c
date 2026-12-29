@@ -1042,6 +1042,10 @@ oss_cdev_mmap (oss_file_handle_t * file, oss_vm_area_handle_t * vma)
       return OSS_EIO;
     }
 
+  /* Latency profiles bound read/write queues, which mmap bypasses. */
+  if (dmap->latency_set)
+    return OSS_ENOTSUP;
+
   if (dmap->mapping_flags)
     {
       cmn_err (CE_WARN, "mmap() called twice for the same DMA buffer\n");

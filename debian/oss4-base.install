@@ -3,6 +3,7 @@ debian/modprobe.d/oss4-base.conf etc/modprobe.d/
 debian/oss.conf etc/
 debian/oss4-hotplug usr/sbin
 usr/bin/ossinfo
+usr/bin/osslatency
 usr/bin/ossmix
 usr/bin/ossplay
 usr/bin/osstest
@@ -14,6 +15,7 @@ usr/sbin/ossdevlinks
 usr/sbin/savemixer
 usr/sbin/vmixctl
 usr/share/man/man1/ossinfo.1.gz
+usr/share/man/man1/osslatency.1.gz
 usr/share/man/man1/ossmix.1.gz
 usr/share/man/man1/ossplay.1.gz
 usr/share/man/man1/ossrecord.1.gz

@@ -13,6 +13,7 @@ CFLAGS="-O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all" python3 t
 | Test | What it checks |
 | --- | --- |
 | `accounting.inc` | Buffer space in application bytes, whole frames, converted leftovers, mapped-buffer restrictions, playback delay, FIFO depth, wraparound and 64-bit frame counts |
+| `accounting.inc` latency cases | PCM negotiation, USB packets, HDA alignment, small DMA rings, vmix periods, duplex direction checks and adaptive underrun recovery |
 | `capture.inc` | A simulated 44.1 kHz mono USB microphone feeding a stereo vmix client, empty and variable-size packets, ring wraps and packed 24-bit input |
 | `playback.inc` | Fixed-point vmix at unity gain, limiting, channel order, byte order, 16-bit and 32-bit output and mute |
 | `conversion.inc` | Stereo conversion between 44.1 and 48 kHz in both directions, identical output across chunk sizes and silence on the unused channel |

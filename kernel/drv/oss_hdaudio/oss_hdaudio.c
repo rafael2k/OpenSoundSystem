@@ -1779,6 +1779,7 @@ install_outputdevs (hda_devc_t * devc)
 	if (adev->max_channels > 4)
 	  adev->dmabuf_alloc_flags |= DMABUF_LARGE | DMABUF_QUIET;
 	adev->min_block = 128;	/* Hardware limitation */
+	adev->latency_engine = OSS_LATENCY_HDA;
 	adev->min_fragments = 4;	/* Vmix doesn't work without this */
 	portc->num = output_num;
 	portc->open_mode = 0;
@@ -1908,6 +1909,7 @@ install_inputdevs (hda_devc_t * devc)
         }
 
       adev->min_block = 128;	/* Hardware limitation */
+      adev->latency_engine = OSS_LATENCY_HDA;
       adev->min_fragments = 4;	/* Vmix doesn't work without this */
       portc->num = i;
       portc->open_mode = 0;
