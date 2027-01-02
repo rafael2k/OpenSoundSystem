@@ -6,7 +6,7 @@ Homepage: http://www.4front-tech.com/
 Testsuite: autopkgtest-pkg-dkms
 Rules-Requires-Root: no
 Standards-Version: 4.6.2
-Build-Depends: debhelper (>= 13), cdbs, dh-sequence-dkms, gawk, libgtk2.0-dev,
+Build-Depends: debhelper (>= 13), cdbs, dh-sequence-dkms, gawk, libgtk-4-dev | libgtk2.0-dev,
  libtool-bin, patchutils, txt2man
 
 Package: oss4-base
@@ -30,11 +30,12 @@ Description: Open Sound System - base package
 Package: oss4-gtk
 Architecture: kfreebsd-any linux-any
 Depends: oss4-base [linux-any], ${misc:Depends}, ${shlibs:Depends}
-Description: Open Sound System - simple GTK2-based mixer control
+Description: Open Sound System - GTK mixer control
  Open Sound System (OSS) is an attempt in unifying the digital audio
  architecture for UNIX.
  .
- This package contains a GTK2-based mixer control program.
+ This package contains the ossxmix graphical mixer, built with GTK4
+ when available and GTK2 otherwise.
 
 Package: oss4-dkms
 Section: kernel

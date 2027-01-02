@@ -24,6 +24,35 @@ removed.
 make -C "$kdir" M="$PWD" clean
 ```
 
+## Building the graphical mixer
+
+`configure` prefers GTK4 and falls back to GTK2 when only the GTK2
+development files are available. On Debian install `pkg-config` and
+`libgtk-4-dev` or `libgtk2.0-dev`. The selection happens at build time.
+Both versions produce `ossxmix`. The mixer uses the existing OSS mixer
+interface and can run without rebuilding or reloading the kernel modules.
+
+From a clean source tree, build the mixer in an empty directory.
+
+```sh
+src=$PWD
+mkdir -p build-tree/mixer
+cd build-tree/mixer
+"$src/configure" --enable-libsalsa=NO
+make -C cmd/ossxmix
+target/bin/ossxmix
+```
+
+Use `--with-gtk=2` or `--with-gtk=4` in a fresh build directory to
+require a particular toolkit. GTK4 has a device selector and a read-only
+mode (`ossxmix -r`). GTK2 retains the original tabs and tray integration.
+See the [mixer manual](cmd/ossxmix/ossxmix.man) for options.
+
+Run `tests/ossxmix-gtk4.sh` and `tests/ossxmix-layout.sh` from the repository
+root to test GTK4 and GTK2 respectively. They use mock controls on Xvfb.
+Install the corresponding development packages, `xvfb`, `xauth` and
+`dbus-daemon` to run both.
+
 ## Selecting drivers with Kconfig
 
 The default build includes fixed-point vmix and the full Debian driver set.

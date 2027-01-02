@@ -47,11 +47,24 @@ fi
 # pkg-config seems to crash in some systems so disable core dumps
 ulimit -c 0 >/dev/null 2>&1
 
-if pkg-config gtk+-2.0 --cflags > /dev/null 2>&1
+unset GTK2 GTK4 HAVE_GTK
+if test "$OSS_GTK" != 2 && pkg-config --exists gtk4
 then
+  echo "Building ossxmix with GTK4"
+  HAVE_GTK=y
+  GTK4=1
+  export HAVE_GTK GTK4
+elif test "$OSS_GTK" != 4 && pkg-config --exists gtk+-2.0
+then
+  echo "Building ossxmix with GTK2"
+  unset GTK1
   HAVE_GTK=y
   GTK2=1
   export HAVE_GTK GTK2
+elif test "${OSS_GTK:-auto}" != auto
+then
+  echo "ossxmix requires the requested GTK$OSS_GTK development files" >&2
+  exit 1
 else
     if gtk-config --cflags > /dev/null 2>&1
     then

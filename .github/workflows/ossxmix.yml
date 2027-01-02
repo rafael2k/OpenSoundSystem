@@ -1,0 +1,47 @@
+name: OSS mixer
+on:
+  push:
+    paths: &paths
+      - 'cmd/ossxmix/**'
+      - 'tests/ossxmix-*.sh'
+      - 'include/soundcard.h'
+      - 'configure'
+      - 'setup/setupdir.sh'
+      - 'setup/srcconf.c'
+      - '.github/workflows/ossxmix.yml'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+
+jobs:
+  mixer:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    strategy:
+      matrix:
+        include:
+          - packages: libgtk2.0-dev libgtk-4-dev
+            library: libgtk-4.so
+            test: tests/ossxmix-gtk4.sh
+          - packages: libgtk2.0-dev
+            library: libgtk-x11-2.0.so
+            test: tests/ossxmix-layout.sh
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential pkg-config gawk git ca-certificates dbus-daemon xvfb xauth ${{ matrix.packages }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify automatic toolkit selection
+        run: |
+          src=$PWD
+          mkdir -p build-tree/mixer
+          cd build-tree/mixer
+          "$src/configure" --enable-libsalsa=NO
+          make -C cmd/ossxmix
+          readelf -d target/bin/ossxmix | grep -F '${{ matrix.library }}'
+      - name: Test controls on Xvfb
+        run: ${{ matrix.test }}

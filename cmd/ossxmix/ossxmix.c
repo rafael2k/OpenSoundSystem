@@ -44,6 +44,7 @@
  *
  */
 
+#ifndef OSS_GTK4
 #ifdef __hpux
 #define G_INLINE_FUNC
 #endif
@@ -2450,4 +2451,4 @@ trayicon_popupmenu (GtkStatusIcon * icon, guint button, guint etime,
                   button, etime);
 }
 #endif /* STATUSICON */
-
+#endif /* !OSS_GTK4 */

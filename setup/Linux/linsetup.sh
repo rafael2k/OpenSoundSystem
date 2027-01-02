@@ -20,8 +20,7 @@ then
 # ARM doesn't have regparm support
 
 	echo Setting up for ARM architecture
-	sh $SRCDIR/setup/setupdir.sh
-	exit 0
+	exec sh "$SRCDIR/setup/setupdir.sh"
 fi
 
 # Setup directory for REGPARM
@@ -34,7 +33,7 @@ echo Setting up full REGPARM compiling environment
 # srcconf needs the include file, but setupdir runs make dep before
 # the second build tree exists.
 touch .makefile
-sh $SRCDIR/setup/setupdir.sh
+sh "$SRCDIR/setup/setupdir.sh" || exit $?
 
 # Setup for NOREGPARM
 

@@ -24,6 +24,14 @@ fi
 
 echo building $DEBNAME.deb
 
+gtk_dep=
+if test -x prototype/usr/bin/ossxmix; then
+  if readelf -d prototype/usr/bin/ossxmix | grep -q 'libgtk-4\.so'; then
+    gtk_dep=", libgtk-4-1"
+  else
+    gtk_dep=", libgtk2.0-0"
+  fi
+fi
 
 mkdir control 2>/dev/null
 echo "2.0" > debian-binary
@@ -34,8 +42,7 @@ Section: sound
 Priority: optional
 Architecture: $ARCH
 Installed-Size: `du -ks prototype | awk '{print $1}'`
-Build-Depends: build-essential sed gawk libtool libgtk2.0-dev
-Depends: binutils, gcc, libc6, libgtk2.0-0, sed (>= 1.0.0)
+Depends: binutils, gcc, libc6$gtk_dep, sed (>= 1.0.0)
 Conflicts: libflashsupport
 Provides: oss
 Suggests: libsdl1.2debian-oss | libsdl1.2debian-all, libesd0, libwine-oss, libsox-fmt-oss, mpg123, gstreamer0.10-plugins-bad (>= 0.10.7), libasound2-plugins

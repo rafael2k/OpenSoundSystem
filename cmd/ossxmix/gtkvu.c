@@ -10,6 +10,7 @@
  *
  */
 
+#ifndef OSS_GTK4
 #ifdef __hpux
 #define G_INLINE_FUNC
 #endif
@@ -302,3 +303,4 @@ gtk_vu_set_level (GtkVU * vu, guint new_level)
       gtk_widget_queue_draw (GTK_WIDGET (vu));
     }
 }
+#endif /* !OSS_GTK4 */

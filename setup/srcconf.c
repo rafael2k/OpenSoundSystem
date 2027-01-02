@@ -166,7 +166,9 @@ parse_config (FILE * f, conf_t * conf, char *comment)
       if (strcmp (parms, "$GTKCFLAGS") == 0)
 	{
 	  parms = "";
-	  if (getenv ("GTK1") != NULL)
+	  if (getenv ("GTK4") != NULL)
+	    parms = "`pkg-config gtk4 --cflags` -DOSS_GTK4";
+	  else if (getenv ("GTK1") != NULL)
 	    parms = "`gtk-config --cflags` -DGTK1_ONLY";
 	  else
 	  if (getenv ("GTK2") != NULL)
@@ -176,7 +178,9 @@ parse_config (FILE * f, conf_t * conf, char *comment)
       if (strcmp (parms, "$GTKLDFLAGS") == 0)
 	{
 	  parms = "";
-	  if (getenv ("GTK1") != NULL)
+	  if (getenv ("GTK4") != NULL)
+	    parms = "`pkg-config gtk4 --libs`";
+	  else if (getenv ("GTK1") != NULL)
 	    parms = "`gtk-config --libs`";
 	  else
 	  if (getenv ("GTK2") != NULL)
