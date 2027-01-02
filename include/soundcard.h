@@ -1465,6 +1465,31 @@ typedef struct oss_latency
 #define SNDCTL_DSP_SETLATENCY   __SIOWR('P', 70, oss_latency_t)
 #define SNDCTL_DSP_GETLATENCY   __SIOWR('P', 71, oss_latency_t)
 
+#ifndef OSS_NO_LONG_LONG
+/* Read one direction's position in engine frames, even with resampling.
+ * The timestamp is on the host CLOCK_MONOTONIC timeline. Only HDA reads
+ * a hardware position. USB reports host packet progress, vmix a client
+ * cursor. Neither includes a correction for downstream buffering. */
+typedef struct oss_position
+{
+  int direction;                /* input: PCM_ENABLE_OUTPUT or PCM_ENABLE_INPUT */
+  unsigned int flags;
+#define OSS_POSITION_VALID       0x01 /* a frame/time pair is available */
+  int source;
+#define OSS_POSITION_HDA_LPIB    1    /* controller link position at query */
+#define OSS_POSITION_USB_PACKET  2    /* last transmit submission or receive copy */
+#define OSS_POSITION_VMIX        3    /* software ring position at query */
+  int rate;                     /* nominal engine frames per second */
+  unsigned long long frames;
+  unsigned long long monotonic_ns;
+  unsigned long long span_ns;   /* time around cursor read, zero for packet events */
+  unsigned int generation;      /* compare for equality across observations */
+  unsigned int reserved[5];
+} oss_position_t;
+
+#define SNDCTL_DSP_GETPOSITION  __SIOWR('P', 72, oss_position_t)
+#endif
+
 /*
  ****************************************************************************
  * Few ioctl calls that are not official parts of OSS. They have been used

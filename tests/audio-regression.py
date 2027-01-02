@@ -19,11 +19,15 @@ def prepare(tmp):
     usb = Path("kernel/drv/oss_usb/ossusb_audio.c").read_text()
     output = Path("kernel/framework/vmix_core/vmix_output.c").read_text()
     (tmp / "space.inc").write_text(
-        section(core, "static oss_uint64_t\nget_output_pointer (", "#define xrand(")
+        section(core, "static void\nposition_discontinuity (", "static void\nreset_dmap (")
+        + section(core, "static oss_uint64_t\nget_output_pointer (", "#define xrand(")
         + section(core, "static void\nlatency_underrun (", "static int\nfind_output_space ("))
+    (tmp / "reset.inc").write_text(
+        section(core, "static void\nreset_dmap (", "int\noss_alloc_dmabuf ("))
+    (tmp / "counter.inc").write_text(
+        section(core, "void\noss_audio_inc_byte_counter (", "static void\ndo_inputintr ("))
     (tmp / "usb.inc").write_text(
-        section(core, "void\noss_audio_inc_byte_counter (", "static void\ndo_inputintr (")
-        + section(usb, "#define TMPBUF_SIZE", "\n") + "\n"
+        section(usb, "#define TMPBUF_SIZE", "\n") + "\n"
         + section(usb, "static void start_input (", "static void\nplay_callback (")
         + section(usb, "static void\nrec_callback (", "#if 0")
         + section(usb, "static int\ninput_request_size (", "static void\nusbaudio_trigger ("))

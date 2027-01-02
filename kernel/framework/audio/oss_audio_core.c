@@ -595,6 +595,13 @@ oss_audio_set_rate (int dev, int rate)
 }
 
 static void
+position_discontinuity (dmap_p dmap)
+{
+  dmap->position_generation++;
+  dmap->packet_time_ns = 0;
+}
+
+static void
 reset_dmap (dmap_p dmap)
 {
 #ifdef DO_TIMINGS
@@ -603,6 +610,7 @@ reset_dmap (dmap_p dmap)
   dmap->dma_mode = 0;
   dmap->flags &= (DMAP_FRAGFIXED | DMAP_COOKED);
   dmap->byte_counter = dmap->user_counter = 0;
+  position_discontinuity (dmap);
   dmap->fragment_counter = 0;
   dmap->interrupt_count = 0;
   dmap->expand_factor = UNIT_EXPAND;	/* 1:1 */
@@ -2557,6 +2565,9 @@ get_ispace (adev_p adev, dmap_p dmap, ioctl_arg arg)
 #define xrand(seed) (seed=1664525*seed+1013904223)
 
 #include "latency.inc"
+#if defined(OSS_MONOTONIC_NS) && !defined(OSS_NO_LONG_LONG)
+#include "position.inc"
+#endif
 
 static void
 setfragment_error (int dev)
@@ -2838,6 +2849,7 @@ find_ioctl_name (unsigned int cmd, ioctl_arg val)
 #ifndef OSS_NO_LONG_LONG
     {SNDCTL_DSP_CURRENT_IPTR, "SNDCTL_DSP_CURRENT_IPTR"},
     {SNDCTL_DSP_CURRENT_OPTR, "SNDCTL_DSP_CURRENT_OPTR"},
+    {SNDCTL_DSP_GETPOSITION, "SNDCTL_DSP_GETPOSITION"},
 #endif
     {SNDCTL_DSP_GET_RECSRC, "SNDCTL_DSP_GET_RECSRC"},
     {SNDCTL_DSP_SET_RECSRC, "SNDCTL_DSP_SET_RECSRC"},
@@ -3133,6 +3145,14 @@ oss_audio_ioctl (int dev, struct fileinfo *bogus,
 
   switch (cmd)
     {
+#ifndef OSS_NO_LONG_LONG
+    case SNDCTL_DSP_GETPOSITION:
+#ifdef OSS_MONOTONIC_NS
+      return audio_position (adev, (oss_position_t *) arg);
+#else
+      return OSS_ENOTSUP;
+#endif
+#endif
     case SNDCTL_DSP_SETLATENCY:
     case SNDCTL_DSP_GETLATENCY:
       return audio_latency (adev, cmd == SNDCTL_DSP_SETLATENCY,
@@ -3419,6 +3439,7 @@ oss_audio_ioctl (int dev, struct fileinfo *bogus,
 		  return err;
 		launch_output (adev, adev->dmap_out);
 		MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
+		position_discontinuity (dmap);
 		adev->enable_bits &= PCM_ENABLE_OUTPUT;
 		adev->enable_bits |= val & PCM_ENABLE_OUTPUT;
 		MUTEX_EXIT_IRQRESTORE (dmap->mutex, flags);
@@ -3435,6 +3456,7 @@ oss_audio_ioctl (int dev, struct fileinfo *bogus,
 		if ((err = prepare_input (adev, adev->dmap_in)) < 0)
 		  return err;
 		MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
+		position_discontinuity (dmap);
 		launch_input (adev, adev->dmap_in);
 		adev->enable_bits &= PCM_ENABLE_INPUT;
 		adev->enable_bits |= val & PCM_ENABLE_INPUT;
@@ -4550,6 +4572,7 @@ oss_audio_read (int dev, struct fileinfo *file, uio_t * buf, int count)
 static void
 latency_underrun (dmap_p dmap)
 {
+  position_discontinuity (dmap);
   if (dmap->latency_adaptive)
     {
       dmap->latency_reserve = 0;
@@ -5640,6 +5663,10 @@ oss_audio_inc_byte_counter (dmap_t * dmap, int increment)
   MUTEX_ENTER_IRQDISABLE (dmap->mutex, flags);
   p1 = dmap->byte_counter / dmap->fragment_size;
   dmap->byte_counter += increment;
+#ifdef OSS_MONOTONIC_NS
+  if (dmap->timestamp_packets && increment > 0)
+    dmap->packet_time_ns = OSS_MONOTONIC_NS ();
+#endif
   p2 = dmap->byte_counter / dmap->fragment_size;
 
   dmap->interrupt_count += (int) (p2 - p1);
@@ -5681,6 +5708,7 @@ do_inputintr (int dev, int intr_flags)
 	{
 	  dmap->user_counter += dmap->fragment_size;
 	  dmap->rec_overruns++;
+	  position_discontinuity (dmap);
 	}
 
       cmn_err (CE_WARN, "[oss xrun] input overrun on engine %d (total=%d)\n",

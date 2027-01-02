@@ -25,6 +25,7 @@ typedef int *ioctl_arg;
 #include <linux/fs.h>
 #include <linux/poll.h>
 #include <linux/time.h>
+#include <linux/timekeeping.h>
 #include <linux/proc_fs.h>
 #include <linux/spinlock.h>
 #include <linux/pci.h>
@@ -91,6 +92,12 @@ static int nminors = 0;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,6,0)
 typedef old_time32_t time_t;
 #endif
+
+oss_uint64_t
+oss_monotonic_ns (void)
+{
+  return ktime_get_ns ();
+}
 
 oss_time_t
 oss_get_time (void)

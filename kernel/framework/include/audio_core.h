@@ -197,6 +197,9 @@ struct _dmap_t
   int latency_set, latency_request;
   int latency_adaptive, latency_reserve;
   oss_uint64_t latency_stable_since;
+  unsigned int position_generation;
+  int timestamp_packets;        /* armed on the first USB position query */
+  oss_uint64_t packet_time_ns;
 };
 extern int dmap_get_qlen (dmap_t * dmap);
 extern int dmap_get_qhead (dmap_t * dmap);

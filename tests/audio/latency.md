@@ -49,6 +49,76 @@ and reported about 10 ms queued. Playback can include samples already
 passed downstream. A capture backlog of zero means the reader drained
 the available data. Neither reading measures physical round-trip delay.
 
+## Timestamped engine positions
+
+On Linux, add `-P` to a timed run to compare the engine clock with the
+host clock. For an idle USB radio codec, use its device path and add
+`-x` to request direct access. Check `position_source` before using the
+result. Add `-i` to measure the capture direction separately.
+
+```sh
+osslatency -d /dev/dsp -c 1 -t 20000 -P -s 30
+```
+
+The tool reads the position after warmup and again at the end of the run.
+`observed_engine_hz` is the change in engine frames divided by the time
+between readings. Compare this with the nominal `engine_hz`. For example,
+a 44.1 kHz application can report about 44,100 `frames_s` while a vmix
+engine advances at 48,000 frames per second. The estimate does not affect
+the sweep or adjust the sample rate.
+
+| Source | What the timestamp describes |
+| --- | --- |
+| `hda-lpib` | Read of the HDA controller's link position register. |
+| `usb-packet` | Host byte counter update after submitting playback data or copying capture data. Polling again before the next update returns the same pair. |
+| `vmix` | Read of the client's software ring cursor. It advances in mixer periods. |
+
+Use longer intervals to reduce the effect of packet and mixer scheduling
+on the estimate. A USB timestamp can precede playback at the converter or
+follow capture there. None of these sources measures physical loopback
+delay or establishes the exact time a radio signal reaches the antenna.
+
+### Reading a position from an application
+
+`SNDCTL_DSP_GETPOSITION` works independently of `SETLATENCY`, including
+on linear PCM streams configured with `SNDCTL_DSP_SETFRAGMENT`. Query it
+on the same open stream that transfers the audio. The query leaves the
+ring geometry, interrupt counts and `GETERROR` counters alone.
+
+```c
+#include <sys/ioctl.h>
+#include <soundcard.h>
+
+/* Return 1 for a sample, 0 if no sample is ready, -1 on ioctl error. */
+int read_position(int fd, int direction, oss_position_t *p)
+{
+    *p = (oss_position_t){ .direction = direction };
+    if (ioctl(fd, SNDCTL_DSP_GETPOSITION, p) < 0)
+        return -1;
+    return !!(p->flags & OSS_POSITION_VALID);
+}
+```
+
+Pass either `PCM_ENABLE_OUTPUT` or `PCM_ENABLE_INPUT`. Probe after setting
+the format and before transferring audio. A stopped stream returns a
+clear valid bit. On USB, the first query enables timestamping for that
+direction until close. Wait for the next nonempty packet update before
+expecting a valid pair. Older drivers and unsupported engines can reject
+the ioctl. Applications can continue normal I/O without timestamps.
+
+- `frames` is a 64-bit running count in engine frames at nominal `rate`.
+  `monotonic_ns` uses the host `CLOCK_MONOTONIC` timeline. For HDA and
+  vmix it is the midpoint of the two clock reads around the cursor read.
+  `span_ns` gives the interval between those reads. USB records a single
+  event time and reports zero span, which says nothing about USB jitter.
+- Compare samples only within the same open stream and direction. Start
+  a new interval after an invalid sample, a pause, a reset, an xrun or
+  a change in `generation`, `source` or `rate`. Generation is local to the
+  stream and can repeat on reopen. Reading `GETERROR` does not reset it.
+- When both counters advance, compute
+  `(end.frames - start.frames) * 1e9 / (end.monotonic_ns - start.monotonic_ns)`.
+  The tool prints `observed_engine_hz=unavailable` for unusable pairs.
+
 ## Compare and reuse settings
 
 ```sh

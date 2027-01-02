@@ -2,7 +2,7 @@ NAME
 osslatency - negotiate and measure OSS PCM buffering
 
 SYNOPSIS
-osslatency -d device [-i] [-x] [-r rate] [-c channels] [-t usec | -p profile | -b] [-a] [-s seconds]
+osslatency -d device [-i] [-x] [-r rate] [-c channels] [-t usec | -p profile | -b] [-a] [-P] [-s seconds]
 
 DESCRIPTION
 Opens a separate signed 16-bit native-endian PCM stream. By default the
@@ -19,6 +19,7 @@ OPTIONS
 -t usec		Request total ring duration up to 2000000 microseconds. The default of zero starts at 20 ms.
 -a		Enable adaptive playback buffering. Incompatible with capture.
 -s seconds	Transfer silence or discard input for 1 to 600 seconds after a one-second warmup.
+-P		Report timestamped engine positions. Requires -s and a driver with SNDCTL_DSP_GETPOSITION.
 -b		Compare 40, 20, 12 and 8 ms in separate opens. Requires -s. Omit -t and -p.
 -p file		Reuse a matching target from a saved sweep report. Use the same stream options.
 
@@ -31,6 +32,19 @@ The benchmark reports the lowest mean queue among trials with no
 reported xruns and throughput within two percent of the requested rate.
 Repeat under realistic load before adopting a target. A short test
 cannot establish long-term reliability or physical round-trip latency.
+
+ENGINE POSITIONS
+With -P, the program samples the engine after warmup and at the end of
+the timed run. Each sample pairs an engine frame count with a timestamp
+in CLOCK_MONOTONIC nanoseconds. The source is the HDA link position
+(hda-lpib), host USB packet progress (usb-packet) or the software mixer
+cursor (vmix). The timestamp does not locate a sample at the converter.
+
+The observed_engine_hz estimate uses the change in frames divided by
+elapsed time. Compare it with engine_hz. Resampling can make frames_s,
+the application rate, different. An invalid sample, a discontinuity or
+no progress makes the estimate unavailable. The estimate is diagnostic
+and does not affect target selection.
 
 ADAPTIVE PLAYBACK
 After ten seconds of engine progress without underruns the write limit
@@ -60,6 +74,8 @@ osslatency -d /dev/dsp -b -s 30 > playback.profile
 osslatency -d /dev/dsp -p playback.profile -s 60
 
 osslatency -d /dev/dsp -i -c 1 -s 10
+
+osslatency -d /dev/dsp -c 1 -t 20000 -P -s 30
 
 SEE ALSO
 ossinfo(1), ossmix(1), osstest(1)

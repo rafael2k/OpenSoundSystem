@@ -27,6 +27,9 @@ typedef struct {
 #ifndef linux
 #define linux 1 /* Resubmit from the completion callback on Linux. */
 #endif
+static uint64_t packet_clock;
+#define OSS_MONOTONIC_NS() (++packet_clock)
+#include "counter.inc"
 #include "usb.inc"
 
 static int mono(int dev, int channels) { return 1; }
@@ -68,8 +71,10 @@ int main(void)
     assert(in.frame_size == 2 && in.data_rate == 88200 && eng->samples_per_frag == 64);
 
     /* A zero-length first packet must not stop capture. */
+    in.timestamp_packets = 1;
     rec_callback(&request, &port);
     assert(request.data == scratch && request.capacity == 90 && !in.byte_counter);
+    assert(!packet_clock && !in.packet_time_ns);
     stream.trigger_bits = PCM_ENABLE_INPUT;
     int sent = 0, received = 0;
     for (int packet = 1; packet <= 100; ++packet) {
@@ -84,6 +89,7 @@ int main(void)
         rec_callback(&request, &port);
         assert(request.data == scratch && request.capacity == 90);
         sent += count;
+        assert(in.packet_time_ns == (unsigned)packet);
         assert(in.byte_counter == 2 * sent && in.user_counter == 128 * (sent / 64));
         while (received < (sent / 64) * 64) {
             int offset = 2 * (received % 96);

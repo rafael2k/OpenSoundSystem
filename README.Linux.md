@@ -125,7 +125,13 @@ Choose a free PCM device from `ossinfo`. This example requests a 20 ms ring
 and prints the engine and fragment sizes without transferring samples.
 Closing the stream releases the settings.
 
+Add `-P -s 30` to play silence for a timed run and compare the engine
+rate with the host monotonic clock. The report identifies the position
+source so you can distinguish HDA hardware progress, USB packet updates
+and the vmix software cursor.
+
 - [Choose a target, run a sweep and use the C API](tests/audio/latency.md)
+- [Read timestamped engine positions](tests/audio/latency.md#timestamped-engine-positions)
 - [Compare direct USB with vmix on physical hardware](tests/audio/hardware.md)
 - [Measure legacy fragment sizing and audio core copies](tests/audio/benchmark.md)
 - [Run the hardware-free regression suite](tests/audio/README.md)

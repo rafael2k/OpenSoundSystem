@@ -14,7 +14,8 @@ CFLAGS="-O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all" python3 t
 | --- | --- |
 | `accounting.inc` | Buffer space in application bytes, whole frames, converted leftovers, mapped-buffer restrictions, playback delay, FIFO depth, wraparound and 64-bit frame counts |
 | `accounting.inc` latency cases | PCM negotiation, USB packets, HDA alignment, small DMA rings, vmix periods, duplex direction checks and adaptive underrun recovery |
-| `capture.inc` | A simulated 44.1 kHz mono USB microphone feeding a stereo vmix client, empty and variable-size packets, ring wraps and packed 24-bit input |
+| `accounting.inc` position cases | Timestamp bounds, engine frames across a ring wrap, resampling, USB event reuse, inactive streams, resets and underruns |
+| `capture.inc` | A simulated 44.1 kHz mono USB microphone feeding a stereo vmix client, empty and variable-size packets, packet timestamps, ring wraps and packed 24-bit input |
 | `playback.inc` | Fixed-point vmix at unity gain, limiting, channel order, byte order, 16-bit and 32-bit output and mute |
 | `conversion.inc` | Stereo conversion between 44.1 and 48 kHz in both directions, identical output across chunk sizes and silence on the unused channel |
 | `copies.inc` | User and ring copy byte counts for native and resampled playback and capture |
@@ -33,6 +34,7 @@ The [live benchmark and baseline](benchmark.md) cover queue delay, blocking
 I/O time, client CPU and xruns on HDA and USB. Run it separately with explicit
 device paths.
 
-The [latency guide](latency.md) covers negotiated and adaptive buffering.
+The [latency guide](latency.md) covers negotiated and adaptive buffering
+and timestamped engine positions.
 The [hardware checks](hardware.md) cover simultaneous playback and capture,
 profile replay and moving a live PulseAudio stream between HDA and USB.

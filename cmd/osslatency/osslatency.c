@@ -14,11 +14,12 @@ static void
 usage (void)
 {
   fprintf (stderr, "Usage: osslatency -d device [-i] [-x] [-r Hz] [-c 1|2] "
-           "[-t usec | -p profile | -b] [-a] [-s seconds]\n"
+           "[-t usec | -p profile | -b] [-a] [-P] [-s seconds]\n"
            "  -i capture (discard), default playback (silence)\n"
            "  -x request exclusive access, bypassing vmix\n"
            "  -t target ring duration, 0 for automatic\n"
            "  -a adaptive playback limit\n"
+           "  -P report timestamped engine positions (requires -s)\n"
            "  -p reuse the matching result from a saved sweep\n"
            "  -s run timed I/O, default negotiation only\n"
            "  -b compare 40, 20, 12 and 8 ms targets (requires -s)\n");
@@ -54,7 +55,7 @@ now (clockid_t clock)
 struct options
 {
   const char *device, *profile;
-  int capture, exclusive, rate, channels, target, adaptive, seconds;
+  int capture, exclusive, rate, channels, target, adaptive, seconds, positions;
   char key[256];
 };
 
@@ -96,6 +97,44 @@ transfer (int fd, int capture, unsigned char *block, size_t bytes)
     }
 }
 
+static void
+get_position (int fd, int direction, oss_position_t *p)
+{
+  memset (p, 0, sizeof (*p));
+  p->direction = direction;
+  if (ioctl (fd, SNDCTL_DSP_GETPOSITION, p) < 0)
+    fail ("GETPOSITION (requires a supporting OSS driver)");
+}
+
+static void
+report_positions (const oss_position_t *first, const oss_position_t *last)
+{
+  const char *source = "unknown";
+  switch (first->source)
+    {
+    case OSS_POSITION_HDA_LPIB: source = "hda-lpib"; break;
+    case OSS_POSITION_USB_PACKET: source = "usb-packet"; break;
+    case OSS_POSITION_VMIX: source = "vmix"; break;
+    }
+  printf ("position_source=%s engine_hz=%d\n", source, first->rate);
+  for (int i = 0; i < 2; i++)
+    {
+      const oss_position_t *p = i ? last : first;
+      printf ("position=%s valid=%d generation=%u frames=%llu "
+              "monotonic_ns=%llu span_ns=%llu\n", i ? "end" : "start",
+              !!(p->flags & OSS_POSITION_VALID), p->generation, p->frames,
+              p->monotonic_ns, p->span_ns);
+    }
+  if ((first->flags & last->flags & OSS_POSITION_VALID) &&
+      first->generation == last->generation && first->source == last->source &&
+      first->rate == last->rate && last->frames > first->frames &&
+      last->monotonic_ns > first->monotonic_ns)
+    printf ("observed_engine_hz=%.3f\n", (last->frames - first->frames) * 1e9 /
+            (last->monotonic_ns - first->monotonic_ns));
+  else
+    puts ("observed_engine_hz=unavailable");
+}
+
 /* Return the mean queue in microseconds, or -1 on xruns or timing drift. */
 static int
 measure (int fd, const struct options *o, oss_latency_t *l)
@@ -105,6 +144,7 @@ measure (int fd, const struct options *o, oss_latency_t *l)
   int bytes = frames * 2 * o->channels;
   unsigned char *block = calloc (1, bytes);
   audio_errinfo errors;
+  oss_position_t first, last;
   long long start, cpu, elapsed, wait, max_wait = 0, sum = 0;
   int count = 0, peak = 0, xruns;
   double fps;
@@ -112,6 +152,8 @@ measure (int fd, const struct options *o, oss_latency_t *l)
   if (frames < 1 || !block)
     fail ("allocate transfer buffer");
   alarm (o->seconds + 15);
+  if (o->positions)
+    get_position (fd, l->direction, &first); /* Arm USB timing before warmup. */
   start = now (CLOCK_MONOTONIC);
   do
     transfer (fd, o->capture, block, bytes);
@@ -119,6 +161,8 @@ measure (int fd, const struct options *o, oss_latency_t *l)
   if (ioctl (fd, SNDCTL_DSP_GETERROR, &errors) < 0)
     fail ("GETERROR");
 
+  if (o->positions)
+    get_position (fd, l->direction, &first);
   cpu = now (CLOCK_PROCESS_CPUTIME_ID);
   start = now (CLOCK_MONOTONIC);
   do
@@ -138,10 +182,14 @@ measure (int fd, const struct options *o, oss_latency_t *l)
     }
   while (elapsed < o->seconds * 1000000000LL);
   cpu = now (CLOCK_PROCESS_CPUTIME_ID) - cpu;
+  if (o->positions)
+    get_position (fd, l->direction, &last);
   if (ioctl (fd, SNDCTL_DSP_GETERROR, &errors) < 0)
     fail ("GETERROR");
   alarm (0);
   free (block);
+  if (o->positions)
+    report_positions (&first, &last);
   xruns = o->capture ? errors.rec_overruns : errors.play_underruns;
   fps = (double) count * frames * 1e9 / elapsed;
   printf ("mean_us=%lld peak_us=%d limit_us=%d max_wait_us=%lld "
@@ -221,7 +269,7 @@ main (int argc, char **argv)
   unsigned int i;
   static const int targets[] = {40000, 20000, 12000, 8000};
 
-  while ((ch = getopt (argc, argv, "d:ixr:c:t:as:bp:")) != -1)
+  while ((ch = getopt (argc, argv, "d:ixr:c:t:as:bp:P")) != -1)
     switch (ch)
       {
       case 'd': o.device = optarg; break;
@@ -234,9 +282,11 @@ main (int argc, char **argv)
       case 's': o.seconds = number (optarg, 1, 600); break;
       case 'b': sweep = 1; break;
       case 'p': o.profile = optarg; break;
+      case 'P': o.positions = 1; break;
       default: usage ();
       }
   if (!o.device || optind != argc || (o.capture && o.adaptive) ||
+      (o.positions && !o.seconds) ||
       (sweep && (!o.seconds || o.target)) || (o.profile && (sweep || o.target)))
     usage ();
   if (!sweep)

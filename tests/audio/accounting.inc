@@ -21,6 +21,93 @@ audio_format_info_p oss_find_format(unsigned int fmt)
 }
 
 #include "latency.inc"
+#define OSS_EIO (-5)
+static uint64_t tick;
+#define OSS_MONOTONIC_NS() (tick += 10)
+#include "counter.inc"
+#include "reset.inc"
+#include "position.inc"
+
+static int cursor_reads, cursor_offset;
+
+static int cursor(int dev, dmap_t *dmap, int direction)
+{
+    assert(dmap->dma_mode == direction);
+    ++cursor_reads;
+    return cursor_offset;
+}
+
+static void test_position(void)
+{
+    audiodrv_t driver = { .adrv_get_output_pointer = cursor, .adrv_get_input_pointer = cursor };
+    dmap_t out = {.bytes_in_use = 4096, .fragment_size = 512, .frame_size = 4,
+                  .user_frame_size = 2, .expand_factor = UNIT_EXPAND * 2,
+                  .interrupt_count = 3, .dma_mode = PCM_ENABLE_OUTPUT}, in = out;
+    adev_t dev = {.d = &driver, .hw_parms = {.fmt = AFMT_S16_NE, .rate = 48000},
+                  .user_parms = {.rate = 44100}, .dmap_in = &in, .dmap_out = &out,
+                  .dmask = DMASK_OUT, .enable_bits = PCM_ENABLE_OUTPUT | PCM_ENABLE_INPUT,
+                  .go = 1};
+    oss_position_t p = {0};
+    assert(sizeof p == 64);
+    p.direction = PCM_ENABLE_INPUT | PCM_ENABLE_OUTPUT;
+    assert(audio_position(&dev, &p) == OSS_EINVAL);
+    p.direction = PCM_ENABLE_INPUT;
+    assert(audio_position(&dev, &p) == OSS_EACCES);
+    dev.dmask |= DMASK_IN;
+    assert(audio_position(&dev, &p) == OSS_ENOTSUP);
+    dev.latency_engine = OSS_LATENCY_HDA;
+    memset(&p, 0xff, sizeof p);
+    p.direction = PCM_ENABLE_OUTPUT;
+    assert(!audio_position(&dev, &p) && !p.flags && !p.frames && !p.monotonic_ns);
+    assert(!p.reserved[4] && !out.flags && !cursor_reads && !tick);
+    assert(p.rate == 48000 && p.source == OSS_POSITION_HDA_LPIB);
+
+    /* A four-byte step that legacy GETOPTR would round down, just after
+       hardware wraps but before the corresponding interrupt. */
+    out.flags = DMAP_STARTED;
+    out.byte_counter = (1ULL << 38) - 512;
+    cursor_offset = 4;
+    tick = 1ULL << 43;
+    assert(!audio_position(&dev, &p) && p.flags == OSS_POSITION_VALID);
+    assert(p.frames == (1ULL << 36) + 1 && p.monotonic_ns == (1ULL << 43) + 15);
+    assert(p.span_ns == 10 && cursor_reads == 1 && out.interrupt_count == 3);
+    assert(out.byte_counter == (1ULL << 38) - 512);
+    cursor_offset = out.bytes_in_use;
+    assert(audio_position(&dev, &p) == OSS_EIO);
+    dev.enable_bits = PCM_ENABLE_INPUT;
+    assert(!audio_position(&dev, &p) && !p.flags && cursor_reads == 2);
+
+    in.flags = DMAP_STARTED;
+    in.dma_mode = p.direction = PCM_ENABLE_INPUT;
+    in.byte_counter = 8192;
+    dev.latency_engine = OSS_LATENCY_VMIX;
+    cursor_offset = 256;
+    assert(!audio_position(&dev, &p) && p.source == OSS_POSITION_VMIX);
+    assert(p.frames == 2112 && in.byte_counter == 8192 && cursor_reads == 3);
+
+    /* No per-packet clock read until this direction is queried. */
+    dev.latency_engine = OSS_LATENCY_USB;
+    driver.adrv_get_input_pointer = NULL;
+    tick = 100;
+    oss_audio_inc_byte_counter(&in, 40);
+    assert(tick == 100 && !audio_position(&dev, &p) && !p.flags);
+    assert(in.timestamp_packets && !out.timestamp_packets);
+    oss_audio_inc_byte_counter(&in, 192);
+    assert(!audio_position(&dev, &p) && p.source == OSS_POSITION_USB_PACKET);
+    assert(p.flags && p.frames == 2106 && p.monotonic_ns == 110 && !p.span_ns);
+    tick = 400;
+    oss_audio_inc_byte_counter(&in, 0);
+    assert(!audio_position(&dev, &p) && p.monotonic_ns == 110);
+    reset_dmap(&in);
+    assert(!audio_position(&dev, &p) && !p.flags && p.generation == 1);
+    assert(!in.packet_time_ns && in.timestamp_packets);
+    in.flags = DMAP_STARTED;
+    in.dma_mode = PCM_ENABLE_INPUT;
+    oss_audio_inc_byte_counter(&in, 192);
+    assert(!audio_position(&dev, &p) && p.frames == 48 && p.monotonic_ns == 410);
+    latency_underrun(&out);
+    assert(out.position_generation == 1 && !out.latency_adaptive);
+}
 
 static void test_latency(void)
 {
@@ -197,6 +284,7 @@ int main(void)
     ioctl_arg arg = (ioctl_arg)&space;
 
     test_latency();
+    test_position();
     /* 44.1 kHz application on a 48 kHz USB headset. */
     test_pointers(&dev, ring);
     test_ring_wrap(&dev, ring);

@@ -28,6 +28,9 @@ typedef unsigned long oss_native_word;	/* Same as the address and status registe
 typedef long long oss_int64_t;			/* Signed 64 bit integer */
 typedef unsigned long long oss_uint64_t;	/* Unsigned 64 bit integer */
 
+extern oss_uint64_t oss_monotonic_ns (void);
+#define OSS_MONOTONIC_NS() oss_monotonic_ns ()
+
 extern char *oss_strcpy (char *s1, const char *s2);
 extern void *oss_memcpy (void *t_, const void *f_, size_t l);
 extern void *oss_memset (void *t, int val, size_t l);
